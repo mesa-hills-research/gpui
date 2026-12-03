@@ -5378,20 +5378,24 @@ impl Window {
             return Ok(());
         };
         let content_mask = self.snapped_content_mask();
-        let svg_bounds = Bounds {
-            origin: bounds.center()
-                - Point::new(
-                    ScaledPixels(tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
-                    ScaledPixels(tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
-                ),
-            size: tile
-                .bounds
-                .size
-                .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
+        // The drawing is centred on the element's pixel-aligned bounds. Its offset from their
+        // origin rounds halves down, so it paints the same wherever the element is, above the
+        // window's top edge included.
+        let size = tile
+            .bounds
+            .size
+            .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR));
+        let offset = |space: ScaledPixels, drawn: ScaledPixels| {
+            ScaledPixels(((space.0 - drawn.0) / 2. - 0.5).ceil())
         };
-        let final_bounds = svg_bounds
-            .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
-            .map_size(|size| size.ceil());
+        let final_bounds = Bounds {
+            origin: bounds.origin
+                + Point::new(
+                    offset(bounds.size.width, size.width),
+                    offset(bounds.size.height, size.height),
+                ),
+            size: size.map(|size| size.ceil()),
+        };
 
         self.next_frame.scene.insert_primitive(MonochromeSprite {
             order: 0,

@@ -461,6 +461,13 @@ adds the same line.
   of device pixels with the last baseline on its bottom edge, so it centres on a pixel boundary
   like other even boxes. The tests in `text_box_trim_tests` use a text system with a Latin font
   and taller fallback fonts for Chinese and emoji.
+- **SVGs that paint the same wherever they are**, in `mhr-gpui`'s `src/window.rs`. `paint_svg`
+  centres a drawing on its element and rounded the drawing's origin in window coordinates, halves
+  toward zero, so a drawing that starts above its element's top, such as tall art in a square,
+  landed a pixel lower when that start was above the window's top edge. It now rounds the
+  drawing's offset from its element's pixel-aligned origin, halves down, which keeps every
+  drawing that was below the window's top where it was. The test at the end of
+  `src/elements/svg.rs` paints the same drawing at the top edge and lower down.
 
 ## The mobile crate
 

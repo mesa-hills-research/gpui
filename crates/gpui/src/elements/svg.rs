@@ -301,3 +301,67 @@ impl Asset for SvgAsset {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Bounds, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        TransformationMatrix, Window, canvas, div, point, px, size,
+    };
+
+    /// A drawing more than twice as tall as it is wide, so that centred in a square it starts
+    /// above the square's top edge.
+    const TALL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 40"><path d="M4 13H12V25H4Z"/></svg>"#;
+
+    /// Paints [`TALL`] into 17 px squares at the top edge of the window and 40 px below it. At
+    /// the test window's scale of 2, the drawing is 85 device pixels tall in a 34 pixel square,
+    /// so it starts 25.5 device pixels above the square.
+    struct TallIcons;
+
+    impl Render for TallIcons {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                canvas(
+                    |_, _, _| (),
+                    |_, _, window, cx| {
+                        for top in [0., 40.] {
+                            let bounds =
+                                Bounds::new(point(px(0.), px(top)), size(px(17.), px(17.)));
+                            window
+                                .paint_svg(
+                                    bounds,
+                                    "tall.svg".into(),
+                                    Some(TALL),
+                                    TransformationMatrix::unit(),
+                                    crate::red(),
+                                    cx,
+                                )
+                                .unwrap();
+                        }
+                    },
+                )
+                .size_full(),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn an_svg_paints_the_same_wherever_it_is(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(100.), px(100.)), |_, _| TallIcons);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let sprites = &window.rendered_frame.scene.monochrome_sprites;
+                assert_eq!(sprites.len(), 2);
+                let (top, below) = (sprites[0].bounds, sprites[1].bounds);
+                assert_eq!(top.size, below.size);
+                // Each drawing starts the same distance above its square, in device pixels,
+                // though the top one starts above the window.
+                let apart = 40. * window.scale_factor();
+                assert!(top.origin.y.0 < 0.);
+                assert_eq!(top.origin.y.0, below.origin.y.0 - apart);
+                assert_eq!(top.origin.x, below.origin.x);
+            })
+            .unwrap();
+    }
+}
