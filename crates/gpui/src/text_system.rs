@@ -21,6 +21,7 @@ use anyhow::{Context as _, anyhow};
 use collections::{FxHashMap, FxHashSet};
 use core::fmt;
 use derive_more::{Add, Deref, FromStr, Sub};
+use gpui_util::ResultExt as _;
 use itertools::Itertools;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use smallvec::{SmallVec, smallvec};
@@ -630,6 +631,25 @@ impl TextSystem {
         };
         self.glyph_ink_bounds.write().insert(params, bounds);
         Ok(bounds)
+    }
+
+    /// The height of a capital letter of `font_id` as painted at `font_size` and `scale_factor`:
+    /// the ink of its "H", or its cap height when it has no "H" with ink.
+    pub(crate) fn painted_cap_height(
+        &self,
+        font_id: FontId,
+        font_size: Pixels,
+        scale_factor: f32,
+    ) -> Pixels {
+        self.platform_text_system
+            .glyph_for_char(font_id, 'H')
+            .and_then(|glyph_id| {
+                self.glyph_ink_bounds(font_id, glyph_id, font_size, scale_factor, false)
+                    .log_err()
+                    .flatten()
+            })
+            .map(|ink| -ink.top())
+            .unwrap_or_else(|| self.cap_height(font_id, font_size))
     }
 
     /// Returns the dilation level to use for a glyph painted in the given color.

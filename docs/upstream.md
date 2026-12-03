@@ -448,6 +448,19 @@ adds the same line.
   the platform with its origin on a whole pixel, and the result is cached. GPUI Kit aligns text
   by its ink with it. The tests at the end of `text_system.rs` use a text system that rasterizes
   every glyph to a given mask.
+- **Text trimmed to its ink**, in `mhr-gpui`'s `src/elements/text.rs` and `src/text_system.rs`.
+  `StyledText::text_box_trim` trims a text element's box as CSS's `text-box-trim` does with
+  `text-box-edge: cap alphabetic`, from the cap top of the first line to the baseline of the
+  last, and for a line that doesn't wrap, across from its first visible glyph's ink to its
+  last's. A line in fallback fonts alone, such as Chinese or an emoji, runs from the top to the
+  bottom of its glyphs' ink, marks that shaping raises or lowers included. Cap heights and
+  bearings come from `glyph_ink_bounds`, so hinting counts. The box is measured from the lines
+  as shaped, wrapped and truncated at the width the text is given, and painting and hit testing
+  move with it. A line whose whole ink fits that width shows whole, though its advances and the
+  spaces around it may not fit, so a box as wide as its ink doesn't truncate it. Its height is an even number
+  of device pixels with the last baseline on its bottom edge, so it centres on a pixel boundary
+  like other even boxes. The tests in `text_box_trim_tests` use a text system with a Latin font
+  and taller fallback fonts for Chinese and emoji.
 
 ## The mobile crate
 

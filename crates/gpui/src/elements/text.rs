@@ -1,11 +1,11 @@
 // Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 use crate::{
-    ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
-    GlyphColors, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement,
-    LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size,
-    TextOverflow, TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
-    WrappedLineLayout, register_tooltip_mouse_handlers, resolve_glyph_colors,
-    set_tooltip_on_window,
+    ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Edges, Element, ElementId, FontId,
+    GlobalElementId, GlyphColors, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
+    IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    SharedString, Size, TextAlign, TextOverflow, TextRun, TextStyle, TooltipId, TruncateFrom,
+    WhiteSpace, Window, WrappedLine, WrappedLineLayout, point, px, register_tooltip_mouse_handlers,
+    resolve_glyph_colors, set_tooltip_on_window,
 };
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -273,7 +273,7 @@ impl Element for &'static str {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut state = TextLayout::default();
-        let layout_id = state.layout(SharedString::from(*self), None, window, cx);
+        let layout_id = state.layout(SharedString::from(*self), None, false, window, cx);
         (layout_id, state)
     }
 
@@ -347,7 +347,7 @@ impl Element for SharedString {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut state = TextLayout::default();
-        let layout_id = state.layout(self.clone(), None, window, cx);
+        let layout_id = state.layout(self.clone(), None, false, window, cx);
         (layout_id, state)
     }
 
@@ -396,6 +396,7 @@ pub struct StyledText {
     delayed_highlights: Option<Vec<(Range<usize>, HighlightStyle)>>,
     delayed_font_family_overrides: Option<Vec<(Range<usize>, SharedString)>>,
     layout: TextLayout,
+    text_box_trim: bool,
 }
 
 impl StyledText {
@@ -407,7 +408,25 @@ impl StyledText {
             delayed_highlights: None,
             delayed_font_family_overrides: None,
             layout: TextLayout::default(),
+            text_box_trim: false,
         }
+    }
+
+    /// Trims the element's box to its text's ink, as CSS's `text-box-trim` trims a box to
+    /// `text-box-edge: cap alphabetic`, so that alignment, gaps and padding measure from what it
+    /// paints. The box runs from the cap top of the first line to the baseline of the last, and
+    /// for a single start-aligned line, across from its first glyph's ink to its last's. A line
+    /// with no glyph in the text's own fonts, such as one in Chinese or a lone emoji, runs from
+    /// the top to the bottom of its glyphs' ink instead.
+    ///
+    /// The box is measured from the lines as shaped, wrapped and truncated, and its painting
+    /// and hit testing move with it. Its height is a whole, even number of device pixels, so that
+    /// it centres on a pixel boundary like other even boxes, with its ink centred in it to within
+    /// half a device pixel and its last baseline on its bottom edge. Glyphs reach past the box,
+    /// so an ancestor that hides its overflow vertically clips them.
+    pub fn text_box_trim(mut self) -> Self {
+        self.text_box_trim = true;
+        self
     }
 
     /// Get the layout for this element. This can be used to map indices to pixels and vice versa.
@@ -573,7 +592,9 @@ impl Element for StyledText {
             Self::apply_font_family_overrides(runs, overrides);
         }
 
-        let layout_id = self.layout.layout(self.text.clone(), runs, window, cx);
+        let layout_id = self
+            .layout
+            .layout(self.text.clone(), runs, self.text_box_trim, window, cx);
         (layout_id, ())
     }
 
@@ -630,6 +651,9 @@ struct TextLayoutInner {
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
+    /// How far the lines' ink sits inside the box they would fill, when the text style trims the
+    /// text's box to it. The element's box is that much smaller on each side.
+    ink_insets: Edges<Pixels>,
     /// The layout this one replaced, kept for when the text is measured at
     /// that layout's wrap width again. Layout often asks for the text's
     /// natural width and then lays it out at a narrower width.
@@ -637,6 +661,16 @@ struct TextLayoutInner {
 }
 
 impl TextLayoutInner {
+    /// The box the lines fill, around the element's own box when it's trimmed to their ink.
+    fn lines_bounds(&self) -> Option<Bounds<Pixels>> {
+        let bounds = self.bounds?;
+        let insets = self.ink_insets;
+        Some(Bounds {
+            origin: bounds.origin - point(insets.left, insets.top),
+            size: bounds.size + Size::new(insets.left + insets.right, insets.top + insets.bottom),
+        })
+    }
+
     /// Whether this layout answers a measurement at `wrap_width`. A truncated
     /// layout answers none, since the text may fit without truncation.
     fn answers(&self, wrap_width: Option<Pixels>) -> Option<Size<Pixels>> {
@@ -653,6 +687,7 @@ impl TextLayout {
         &self,
         text: SharedString,
         runs: Option<Vec<TextRun>>,
+        text_box_trim: bool,
         window: &mut Window,
         _: &mut App,
     ) -> LayoutId {
@@ -669,6 +704,25 @@ impl TextLayout {
         } else {
             vec![text_style.to_run(text.len())]
         };
+        // A trimmed line that doesn't wrap leaves the space before and after its ink out of its
+        // box. When its whole ink fits the width it's given, it shows whole, though its advances
+        // may not fit, so that a box as wide as its ink doesn't truncate it.
+        let trims_sides = text_box_trim
+            && text_style.text_align == TextAlign::Left
+            && text_style.white_space == WhiteSpace::Nowrap
+            && !text.contains('\n');
+        let ink_width = if trims_sides && text_style.text_overflow.is_some() {
+            let layout = window
+                .text_system()
+                .layout_line(&text, font_size, &runs, None);
+            // The width of the box the whole line would have.
+            Some(
+                side_ink(&layout, &text, font_size, window)
+                    .map_or(layout.width, |(_, width)| width),
+            )
+        } else {
+            None
+        };
         window.request_measured_layout(Default::default(), {
             let element_state = self.clone();
 
@@ -684,13 +738,16 @@ impl TextLayout {
 
                 let (truncate_width, truncation_affix, truncate_from) =
                     if let Some(text_overflow) = text_style.text_overflow.clone() {
-                        let width = known_dimensions.width.or(match available_space.width {
-                            crate::AvailableSpace::Definite(x) => match text_style.line_clamp {
-                                Some(max_lines) => Some(x * max_lines),
-                                None => Some(x),
-                            },
-                            _ => None,
-                        });
+                        let width = known_dimensions
+                            .width
+                            .or(match available_space.width {
+                                crate::AvailableSpace::Definite(x) => match text_style.line_clamp {
+                                    Some(max_lines) => Some(x * max_lines),
+                                    None => Some(x),
+                                },
+                                _ => None,
+                            })
+                            .filter(|width| !ink_width.is_some_and(|ink| ink <= *width + px(0.01)));
 
                         match text_overflow {
                             TextOverflow::Truncate(s) => (width, s, TruncateFrom::End),
@@ -793,6 +850,7 @@ impl TextLayout {
                         truncate_width,
                         size: Some(Size::default()),
                         bounds: None,
+                        ink_insets: Edges::default(),
                         replaced,
                     });
                     return Size::default();
@@ -805,6 +863,39 @@ impl TextLayout {
                     size.width = size.width.max(line_size.width).ceil();
                 }
 
+                let ink_insets = if text_box_trim {
+                    let (top, bottom) = text_box_vertical_insets(
+                        &lines,
+                        &runs,
+                        size,
+                        line_height,
+                        font_size,
+                        window,
+                    );
+                    // The box spans the ink's width, rounded to a device pixel, from where the
+                    // ink starts, and the rest of the line's width lies to its right.
+                    let (left, right) = match lines.first() {
+                        Some(line) if trims_sides => {
+                            side_ink(&line.layout.unwrapped_layout, &line.text, font_size, window)
+                                .map_or((px(0.), px(0.)), |(left, width)| {
+                                    let right = size.width - left - width;
+                                    size.width = width;
+                                    (left, right)
+                                })
+                        }
+                        _ => (px(0.), px(0.)),
+                    };
+                    size.height = (size.height - top - bottom).max(px(0.));
+                    Edges {
+                        top,
+                        right,
+                        bottom,
+                        left,
+                    }
+                } else {
+                    Edges::default()
+                };
+
                 element_state.0.borrow_mut().replace(TextLayoutInner {
                     lines,
                     len,
@@ -813,6 +904,7 @@ impl TextLayout {
                     truncate_width,
                     size: Some(size),
                     bounds: None,
+                    ink_insets,
                     replaced,
                 });
 
@@ -883,7 +975,7 @@ impl TextLayout {
             .as_ref()
             .context("measurement has not been performed")?;
         let bounds = element_state
-            .bounds
+            .lines_bounds()
             .context("prepaint has not been performed")?;
 
         let line_height = element_state.line_height;
@@ -931,7 +1023,7 @@ impl TextLayout {
             .as_ref()
             .expect("measurement has not been performed");
         let bounds = element_state
-            .bounds
+            .lines_bounds()
             .expect("prepaint has not been performed");
 
         if position.y < bounds.top() {
@@ -965,7 +1057,7 @@ impl TextLayout {
             .as_ref()
             .expect("measurement has not been performed");
         let bounds = element_state
-            .bounds
+            .lines_bounds()
             .expect("prepaint has not been performed");
         let line_height = element_state.line_height;
 
@@ -1072,6 +1164,231 @@ impl TextLayout {
         // Remove trailing newline
         accumulator.pop();
         accumulator
+    }
+}
+
+/// The most fallback glyphs of a line whose ink [`text_box_insets`] measures.
+const MAX_INK_GLYPHS: usize = 128;
+
+/// How far the ink of laid-out `lines` sits inside the `size` they fill from the top and the
+/// bottom, for [`StyledText::text_box_trim`], in whole device pixels.
+///
+/// A line with a visible glyph in one of the `runs`' own fonts runs from its painted cap height to
+/// its baseline. A line set in fallback fonts alone runs from the top to the bottom of its glyphs'
+/// ink. The bottom inset is the nearest device pixel, and the top one leaves an even number of
+/// device pixels between them, so that every trimmed box centres on a pixel boundary with its ink
+/// centred in it to within half a device pixel.
+fn text_box_vertical_insets(
+    lines: &[WrappedLine],
+    runs: &[TextRun],
+    size: Size<Pixels>,
+    line_height: Pixels,
+    font_size: Pixels,
+    window: &Window,
+) -> (Pixels, Pixels) {
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        return (px(0.), px(0.));
+    };
+    let scale_factor = window.scale_factor();
+    let own_fonts = own_fonts(runs, window);
+    let device = |length: Pixels| length.as_f32() * scale_factor;
+    // The baseline's device row from the top of a line box on a whole device pixel, where a
+    // window paints the glyphs.
+    let baseline = |line: &WrappedLine| {
+        let layout = &line.layout.unwrapped_layout;
+        let offset = (line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
+        (device(offset) - 0.5).ceil()
+    };
+    let height = device(size.height).round();
+    let row_height = device(line_height).round();
+    let (top_ink, _) = row_ink(first, 0, &own_fonts, font_size, window);
+    let (_, bottom_ink) = row_ink(
+        last,
+        last.wrap_boundaries.len(),
+        &own_fonts,
+        font_size,
+        window,
+    );
+    let top = baseline(first) + device(top_ink);
+    let bottom = row_height - baseline(last) - device(bottom_ink);
+    let (bottom, top) = snap_span(bottom, top, height);
+    (px(top / scale_factor), px(bottom / scale_factor))
+}
+
+/// The fonts the `runs` ask for, as opposed to those the text system falls back to.
+fn own_fonts(runs: &[TextRun], window: &Window) -> SmallVec<[FontId; 2]> {
+    runs.iter()
+        .map(|run| window.text_system().resolve_font(&run.font))
+        .collect()
+}
+
+/// Where the ink of a laid-out line of `text` starts and ends, from the line's start: the ink of
+/// its first and last visible glyphs. `None` for a line with nothing to show.
+fn ink_extent(
+    layout: &crate::LineLayout,
+    text: &str,
+    font_size: Pixels,
+    window: &Window,
+) -> Option<(Pixels, Pixels)> {
+    let mut glyphs = layout
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(move |glyph| (run.font_id, glyph)))
+        .filter(|(_, glyph)| visible(text, glyph.index));
+    let first = glyphs.next()?;
+    let last = glyphs.next_back().unwrap_or(first);
+    let ink = |(font_id, glyph): (FontId, &crate::ShapedGlyph)| {
+        window
+            .glyph_ink_bounds(font_id, glyph.id, font_size, glyph.is_emoji)
+            .log_err()
+            .flatten()
+            .map(|ink| {
+                (
+                    glyph.position.x + ink.left(),
+                    glyph.position.x + ink.right(),
+                )
+            })
+    };
+    let (left, _) = ink(first)?;
+    let (_, right) = ink(last)?;
+    Some((left, right))
+}
+
+/// Where the ink of a laid-out line of `text` starts, from the line's start, and how wide it is,
+/// each rounded to a device pixel: from its first visible glyph's ink to its last's, spaces
+/// around them left out. `None` for a line with nothing to show.
+fn side_ink(
+    layout: &crate::LineLayout,
+    text: &str,
+    font_size: Pixels,
+    window: &Window,
+) -> Option<(Pixels, Pixels)> {
+    let (left, right) = ink_extent(layout, text, font_size, window)?;
+    let scale_factor = window.scale_factor();
+    let snap = |length: Pixels| px((length.as_f32() * scale_factor).round() / scale_factor);
+    // Each edge rounds on its own, so each stays within half a device pixel of the ink.
+    Some((snap(left), (snap(right) - snap(left)).max(px(0.))))
+}
+
+/// Rounds the insets at the two ends of a span `length` device pixels long: `exact` to the
+/// nearest pixel, and `other` to keep the span between them even and its ink as near its centre
+/// as that allows, which is within half a pixel.
+fn snap_span(exact: f32, other: f32, length: f32) -> (f32, f32) {
+    let exact_snapped = exact.round();
+    // The other inset with the same rounding error keeps the ink centred.
+    let centred = other - (exact - exact_snapped);
+    let parity = (length - exact_snapped).rem_euclid(2.);
+    let other_snapped = 2. * ((centred - parity) / 2.).round() + parity;
+    (exact_snapped, other_snapped)
+}
+
+/// The glyphs of visual row `row` of a wrapped line, with their runs' fonts and their x from the
+/// row's start.
+fn row_glyphs(
+    line: &WrappedLine,
+    row: usize,
+) -> impl Iterator<Item = (FontId, &crate::ShapedGlyph, Pixels)> + '_ {
+    let layout = &line.layout;
+    let start = row
+        .checked_sub(1)
+        .and_then(|boundary| layout.wrap_boundaries.get(boundary))
+        .copied();
+    let end = layout.wrap_boundaries.get(row).copied();
+    let start_x = start
+        .and_then(|start| {
+            layout
+                .unwrapped_layout
+                .runs
+                .get(start.run_ix)?
+                .glyphs
+                .get(start.glyph_ix)
+        })
+        .map_or(px(0.), |glyph| glyph.position.x);
+    layout
+        .unwrapped_layout
+        .runs
+        .iter()
+        .enumerate()
+        .flat_map(|(run_ix, run)| {
+            run.glyphs
+                .iter()
+                .enumerate()
+                .map(move |(glyph_ix, glyph)| (run_ix, glyph_ix, run.font_id, glyph))
+        })
+        .filter(move |&(run_ix, glyph_ix, _, _)| {
+            let at = crate::WrapBoundary { run_ix, glyph_ix };
+            start.is_none_or(|start| at >= start) && end.is_none_or(|end| at < end)
+        })
+        .map(move |(_, _, font_id, glyph)| (font_id, glyph, glyph.position.x - start_x))
+}
+
+/// Whether the character at `index` in `text` shows, unlike whitespace.
+fn visible(text: &str, index: usize) -> bool {
+    text.get(index..)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|ch| !ch.is_whitespace())
+}
+
+/// The top and bottom of the ink of visual row `row` of `line`, from its baseline with y growing
+/// down: its painted cap height and its baseline when a visible glyph is in one of `own_fonts`,
+/// otherwise the top and bottom of its visible glyphs' ink.
+fn row_ink(
+    line: &WrappedLine,
+    row: usize,
+    own_fonts: &[FontId],
+    font_size: Pixels,
+    window: &Window,
+) -> (Pixels, Pixels) {
+    let mut fallback: Option<(Pixels, Pixels)> = None;
+    let mut measured = 0;
+    let mut own_font = None;
+    for (font_id, glyph, _) in row_glyphs(line, row) {
+        if !visible(&line.text, glyph.index) {
+            continue;
+        }
+        if own_fonts.contains(&font_id) {
+            own_font = Some(font_id);
+            break;
+        }
+        if measured == MAX_INK_GLYPHS {
+            continue;
+        }
+        measured += 1;
+        if let Some(ink) = window
+            .glyph_ink_bounds(font_id, glyph.id, font_size, glyph.is_emoji)
+            .log_err()
+            .flatten()
+        {
+            // Shaping can move a glyph off the baseline, as it does marks.
+            let (top, bottom) = (
+                ink.top() + glyph.position.y,
+                ink.bottom() + glyph.position.y,
+            );
+            fallback = Some(match fallback {
+                Some((fallback_top, fallback_bottom)) => {
+                    (fallback_top.min(top), fallback_bottom.max(bottom))
+                }
+                None => (top, bottom),
+            });
+        }
+    }
+    match (own_font, fallback) {
+        (None, Some(ink)) => ink,
+        (own_font, _) => {
+            let font_id = own_font.or_else(|| own_fonts.first().copied()).or_else(|| {
+                line.layout
+                    .unwrapped_layout
+                    .runs
+                    .first()
+                    .map(|run| run.font_id)
+            });
+            let cap_height = font_id.map_or(px(0.), |font_id| {
+                window
+                    .text_system()
+                    .painted_cap_height(font_id, font_size, window.scale_factor())
+            });
+            (-cap_height, px(0.))
+        }
     }
 }
 
@@ -1400,7 +1717,7 @@ mod tests {
         window: &mut Window,
         cx: &mut App,
     ) -> Size<Pixels> {
-        let layout_id = layout.layout(SENTENCE.into(), None, window, cx);
+        let layout_id = layout.layout(SENTENCE.into(), None, false, window, cx);
         window.compute_layout(layout_id, size(width, AvailableSpace::MinContent), cx);
         window.layout_bounds(layout_id).size
     }
@@ -2144,5 +2461,466 @@ mod tests {
             make_text_unstable_id(false).id,
             make_text_unstable_id(true).id
         );
+    }
+}
+
+#[cfg(test)]
+mod text_box_trim_tests {
+    use super::*;
+    use crate::{
+        AppContext as _, Context, DevicePixels, FontRun, GlyphId, LineLayout, NoopTextSystem,
+        ParentElement as _, PlatformTextSystem, Render, RenderGlyphParams, ShapedGlyph, ShapedRun,
+        Styled as _, TestAppContext, WindowHandle, div, point, prelude::FluentBuilder as _, px,
+        size,
+    };
+
+    /// A font whose capitals are 7 px tall at 10 px, with a bearing of 1.6 px on each side of
+    /// their 8 px advance: their ink covers 0.4 of the pixel columns at either edge of their
+    /// raster, which starts 1 px into the advance and is 6 px wide.
+    const LATIN: FontId = FontId(0);
+    /// A fallback font for Chinese, with a taller ascent, whose glyphs' ink runs from 9 px above
+    /// the baseline to 1 below at 10 px.
+    const CJK: FontId = FontId(1);
+    /// A fallback font for emoji, whose glyphs' ink runs from 9 px above to 2 below at 10 px.
+    const EMOJI: FontId = FontId(2);
+    /// A fallback font for Arabic, whose letters' ink runs 5 px up from the baseline at 10 px,
+    /// and whose fatha, a mark 2 px tall, shaping raises 6 px off the baseline.
+    const ARABIC: FontId = FontId(3);
+    const FATHA: char = '\u{064e}';
+
+    /// A text system that sets Latin text in [`LATIN`], Chinese in [`CJK`] and emoji in
+    /// [`EMOJI`], with ascents of 8, 11 and 9 px and descents of 2, 3 and 3 px at 10 px.
+    struct InkTextSystem;
+
+    fn font_of(ch: char) -> FontId {
+        match ch {
+            '\u{0600}'..='\u{06ff}' => ARABIC,
+            '\u{3000}'..='\u{9fff}' => CJK,
+            '\u{1f300}'..='\u{1faff}' => EMOJI,
+            _ => LATIN,
+        }
+    }
+
+    impl PlatformTextSystem for InkTextSystem {
+        fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> anyhow::Result<()> {
+            NoopTextSystem.add_fonts(fonts)
+        }
+
+        fn all_font_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn font_id(&self, _: &crate::Font) -> anyhow::Result<FontId> {
+            Ok(LATIN)
+        }
+
+        fn font_metrics(&self, font_id: FontId) -> crate::FontMetrics {
+            let (ascent, descent) = match font_id {
+                CJK => (1100., 300.),
+                EMOJI => (900., 300.),
+                _ => (800., 200.),
+            };
+            crate::FontMetrics {
+                units_per_em: 1000,
+                ascent,
+                descent: -descent,
+                cap_height: 650.,
+                ..NoopTextSystem.font_metrics(font_id)
+            }
+        }
+
+        fn typographic_bounds(
+            &self,
+            font_id: FontId,
+            glyph_id: GlyphId,
+        ) -> anyhow::Result<Bounds<f32>> {
+            NoopTextSystem.typographic_bounds(font_id, glyph_id)
+        }
+
+        fn advance(&self, font_id: FontId, _: GlyphId) -> anyhow::Result<Size<f32>> {
+            let width = if font_id == LATIN { 800. } else { 1600. };
+            Ok(size(width, 0.))
+        }
+
+        fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+            (font_of(ch) == font_id).then_some(GlyphId(ch as u32))
+        }
+
+        fn glyph_raster_bounds(
+            &self,
+            params: &RenderGlyphParams,
+        ) -> anyhow::Result<Bounds<DevicePixels>> {
+            let scale = params.font_size.as_f32() / 10. * params.scale_factor;
+            let device = |value: f32| DevicePixels((value * scale).round() as i32);
+            let blank = char::from_u32(params.glyph_id.0).is_some_and(char::is_whitespace);
+            let (left, top, width, height) = match params.font_id {
+                _ if blank => return Ok(Bounds::default()),
+                ARABIC if params.glyph_id.0 == FATHA as u32 => (2., -2., 4., 2.),
+                ARABIC => (0., -5., 8., 5.),
+                CJK => (0., -9., 16., 10.),
+                EMOJI => (0., -9., 16., 11.),
+                _ => (1., -7., 6., 7.),
+            };
+            Ok(Bounds::new(
+                point(device(left), device(top)),
+                size(device(width), device(height)),
+            ))
+        }
+
+        fn rasterize_glyph(
+            &self,
+            params: &RenderGlyphParams,
+            raster_bounds: Bounds<DevicePixels>,
+        ) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
+            let (width, height) = (
+                raster_bounds.size.width.0 as usize,
+                raster_bounds.size.height.0 as usize,
+            );
+            if params.is_emoji {
+                return Ok((raster_bounds.size, vec![255; width * height * 4]));
+            }
+            let mut pixels = vec![255; width * height];
+            if params.font_id == LATIN {
+                // A Latin glyph's ink covers 0.4 of its raster's first and last columns, which
+                // are as many device pixels wide as the scale.
+                let edge = (params.scale_factor * params.font_size.as_f32() / 10.).round() as usize;
+                for row in pixels.chunks_mut(width) {
+                    for x in (0..edge).chain(width.saturating_sub(edge)..width) {
+                        row[x] = 102;
+                    }
+                }
+            }
+            Ok((raster_bounds.size, pixels))
+        }
+
+        fn layout_line(&self, text: &str, font_size: Pixels, _: &[FontRun]) -> LineLayout {
+            let scale = font_size.as_f32() / 10.;
+            let mut x = px(0.);
+            let mut runs: Vec<ShapedRun> = Vec::new();
+            let (mut ascent, mut descent) = (px(8. * scale), px(2. * scale));
+            for (index, ch) in text.char_indices() {
+                let font_id = font_of(ch);
+                if font_id != LATIN {
+                    let metrics = self.font_metrics(font_id);
+                    ascent = ascent.max(px(metrics.ascent / 100. * scale));
+                    descent = descent.max(px(-metrics.descent / 100. * scale));
+                }
+                let raised = if ch == FATHA { -6. * scale } else { 0. };
+                let glyph = ShapedGlyph {
+                    id: GlyphId(ch as u32),
+                    position: point(x, px(raised)),
+                    index,
+                    is_emoji: font_id == EMOJI,
+                };
+                match runs.last_mut() {
+                    Some(run) if run.font_id == font_id => run.glyphs.push(glyph),
+                    _ => runs.push(ShapedRun {
+                        font_id,
+                        glyphs: vec![glyph],
+                    }),
+                }
+                let advance = match font_id {
+                    _ if ch == FATHA => 0.,
+                    _ if ch == ' ' => 2.3,
+                    LATIN | ARABIC => 8.,
+                    _ => 16.,
+                };
+                x += px(advance * scale);
+            }
+            LineLayout {
+                font_size,
+                width: x,
+                ascent,
+                descent,
+                runs,
+                len: text.len(),
+            }
+        }
+
+        fn recommended_rendering_mode(
+            &self,
+            font_id: FontId,
+            font_size: Pixels,
+        ) -> crate::TextRenderingMode {
+            NoopTextSystem.recommended_rendering_mode(font_id, font_size)
+        }
+    }
+
+    /// `text` at 10 px on 20 px lines, trimmed to its ink, in a box `width` wide that truncates
+    /// it with an ellipsis at the end `truncate` names.
+    struct TrimmedView {
+        text: SharedString,
+        width: Pixels,
+        truncate: Option<TruncateFrom>,
+        layout: TextLayout,
+    }
+
+    /// The box sizes the text to its content when it's this wide, and fills it otherwise.
+    const CONTENT_WIDTH: f32 = 200.;
+
+    impl Render for TrimmedView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = StyledText::new(self.text.clone()).text_box_trim();
+            self.layout = text.layout().clone();
+            div().pt(px(30.)).pl(px(10.)).child(
+                div()
+                    .when(self.width == px(CONTENT_WIDTH), |this| {
+                        this.flex().items_start()
+                    })
+                    .w(self.width)
+                    .text_size(px(10.))
+                    .line_height(px(20.))
+                    .font_family("Ink")
+                    .when(
+                        self.width == px(CONTENT_WIDTH) || self.truncate.is_some(),
+                        |this| this.whitespace_nowrap(),
+                    )
+                    .when_some(self.truncate, |this, from| match from {
+                        TruncateFrom::Start => this.text_ellipsis_start(),
+                        _ => this.text_ellipsis(),
+                    })
+                    .child(text),
+            )
+        }
+    }
+
+    /// What a frame of a [`TrimmedView`] drew: the text element's bounds, and the top, bottom,
+    /// left and right of each glyph's sprite, in reading order.
+    fn draw(
+        text: &str,
+        width: f32,
+        truncate: Option<TruncateFrom>,
+        scale_factor: f32,
+    ) -> (Bounds<Pixels>, Vec<(f32, f32, f32, f32)>, TextLayout) {
+        let mut cx = TestAppContext::build_with_text_system(
+            crate::TestDispatcher::new(0),
+            None,
+            Arc::new(InkTextSystem),
+        );
+        let window: WindowHandle<TrimmedView> =
+            cx.open_window(size(px(400.), px(200.)), |_, _| TrimmedView {
+                text: text.to_string().into(),
+                width: px(width),
+                truncate,
+                layout: TextLayout::default(),
+            });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.set_scale_factor(scale_factor);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        window
+            .update(&mut cx, |view, window, _| {
+                let scale = window.scale_factor();
+                let scene = &window.rendered_frame.scene;
+                let edges = |bounds: Bounds<crate::ScaledPixels>| {
+                    (
+                        bounds.origin.y.0 / scale,
+                        (bounds.origin.y.0 + bounds.size.height.0) / scale,
+                        bounds.origin.x.0 / scale,
+                        (bounds.origin.x.0 + bounds.size.width.0) / scale,
+                    )
+                };
+                let mut sprites: Vec<(f32, f32, f32, f32)> = scene
+                    .monochrome_sprites
+                    .iter()
+                    .map(|sprite| edges(sprite.bounds))
+                    .chain(
+                        scene
+                            .polychrome_sprites
+                            .iter()
+                            .map(|sprite| edges(sprite.bounds)),
+                    )
+                    .collect();
+                sprites.sort_by(|a, b| (a.0, a.2).partial_cmp(&(b.0, b.2)).unwrap());
+                (view.layout.bounds(), sprites, view.layout.clone())
+            })
+            .unwrap()
+    }
+
+    /// Asserts the box's sides are within half a device pixel of the ink of `glyphs`, whose
+    /// first and last columns are 0.4 covered.
+    fn assert_sides_at_ink(
+        bounds: Bounds<Pixels>,
+        glyphs: &[(f32, f32, f32, f32)],
+        scale_factor: f32,
+        case: &str,
+    ) {
+        let edge = 0.6 / scale_factor;
+        let left = glyphs.iter().map(|glyph| glyph.2).fold(f32::MAX, f32::min) + edge;
+        let right = glyphs.iter().map(|glyph| glyph.3).fold(0., f32::max) - edge;
+        let close = |a: Pixels, b: f32| (a.as_f32() - b).abs() <= 0.5 / scale_factor + 1e-3;
+        assert!(
+            close(bounds.left(), left) && close(bounds.right(), right),
+            "{case}: the ink spans {left} to {right}, the box {bounds:?}"
+        );
+    }
+
+    #[test]
+    fn latin_text_runs_from_its_cap_top_to_its_baseline_and_across_its_ink() {
+        for scale_factor in [1., 2.] {
+            // The space after the capitals leaves the line a fraction of a pixel wide.
+            let (bounds, glyphs, _) = draw("HH ", CONTENT_WIDTH, None, scale_factor);
+            // The line's baseline is 13 px down its 20 px box and its capitals 7 px tall, so
+            // the box keeps the 6 px nearest an even number of device pixels.
+            let baseline = glyphs[0].1;
+            assert_eq!(bounds.bottom(), px(baseline), "at {scale_factor}");
+            assert!(
+                (bounds.size.height.as_f32() - 7.).abs() <= 1. / scale_factor,
+                "{bounds:?} at {scale_factor}"
+            );
+            assert_sides_at_ink(bounds, &glyphs, scale_factor, &format!("at {scale_factor}"));
+        }
+    }
+
+    #[test]
+    fn a_truncation_that_cuts_off_fallback_glyphs_keeps_the_baseline_on_the_bottom() {
+        for scale_factor in [1., 2.] {
+            for text in ["H漢漢漢漢漢", "H😀😀😀😀😀"] {
+                // Room for "H…" alone.
+                // The "H" is the leftmost glyph, and its ink ends on the baseline.
+                let baseline = |glyphs: &[(f32, f32, f32, f32)]| {
+                    let h = glyphs.iter().min_by(|a, b| a.2.total_cmp(&b.2)).unwrap();
+                    px(h.1)
+                };
+                let (bounds, glyphs, layout) =
+                    draw(text, 20., Some(TruncateFrom::End), scale_factor);
+                assert_eq!(layout.text(), "H…", "{text} at {scale_factor}");
+                assert_eq!(
+                    bounds.bottom(),
+                    baseline(&glyphs),
+                    "{text} at {scale_factor}"
+                );
+                // Untruncated, the fallback fonts' taller ascent moves the baseline down its
+                // line, and the box follows it.
+                let (bounds, glyphs, layout) =
+                    draw(text, 150., Some(TruncateFrom::End), scale_factor);
+                assert_eq!(layout.text(), text, "at {scale_factor}");
+                assert_eq!(
+                    bounds.bottom(),
+                    baseline(&glyphs),
+                    "{text} at {scale_factor}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_in_fallback_fonts_alone_runs_from_the_top_to_the_bottom_of_its_ink() {
+        for scale_factor in [1., 2.] {
+            for (text, ink_height) in [("漢漢", 10.), ("😀", 11.)] {
+                let (bounds, glyphs, _) = draw(text, 200., None, scale_factor);
+                let (top, bottom) = (glyphs[0].0, glyphs[0].1);
+                // The bottom is the ink's, and the even height keeps the ink centred within
+                // half a device pixel.
+                assert_eq!(bounds.bottom(), px(bottom), "{text} at {scale_factor}");
+                let centre = (top + bottom) / 2.;
+                let box_centre = (bounds.top() + bounds.bottom()).as_f32() / 2.;
+                assert!(
+                    (centre - box_centre).abs() <= 0.5 / scale_factor,
+                    "{text} at {scale_factor}: {bounds:?} {glyphs:?}"
+                );
+                assert_eq!(bottom - top, ink_height);
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_text_runs_from_its_first_cap_top_to_its_last_baseline() {
+        // Three rows of "HH", each 20 px.
+        let (bounds, glyphs, layout) = draw("HH HH HH", 20., None, 1.);
+        assert_eq!(layout.wrapped_text().lines().count(), 3);
+        let last_baseline = glyphs.last().unwrap().1;
+        assert_eq!(bounds.bottom(), px(last_baseline));
+        assert!(
+            (bounds.size.height.as_f32() - (40. + 7.)).abs() <= 1.,
+            "{bounds:?}"
+        );
+    }
+
+    #[test]
+    fn hit_testing_follows_the_trimmed_text() {
+        let (bounds, glyphs, layout) = draw("HH HH HH", 20., None, 1.);
+        // The third and fourth sprites are the second row's "HH", at indices 3 and 4.
+        let (top, bottom, left, _) = glyphs[2];
+        let inside = point(px(left + 2.), px(top + 2.));
+        assert_eq!(layout.index_for_position(inside), Ok(3));
+        let position = layout.position_for_index(4).unwrap();
+        // A glyph's ink starts 1 px into its advance, which starts where its index is.
+        assert_eq!(position.x, px(glyphs[3].2 - 1.));
+        // The position is the top of the row's line box, which holds the glyph.
+        assert!(position.y < px(top) && position.y + px(20.) > px(bottom));
+        // Above the trimmed box, but within the first row's line box, is the first row.
+        let above = point(bounds.left() + px(2.), bounds.top() - px(3.));
+        assert_eq!(layout.index_for_position(above), Ok(0));
+    }
+
+    /// Asserts the ink of `glyphs` stays within `bounds`, give or take a device pixel.
+    fn assert_ink_within(bounds: Bounds<Pixels>, glyphs: &[(f32, f32, f32, f32)], case: &str) {
+        let left = glyphs.iter().map(|glyph| glyph.2).fold(f32::MAX, f32::min);
+        let right = glyphs.iter().map(|glyph| glyph.3).fold(0., f32::max);
+        assert!(
+            left >= bounds.left().as_f32() - 1. && right <= bounds.right().as_f32() + 1.,
+            "{case}: the ink spans {left} to {right}, the box {bounds:?}"
+        );
+    }
+
+    #[test]
+    fn truncated_text_with_spaces_at_either_end_keeps_its_ink_in_the_box() {
+        let words = "big goods ".repeat(8);
+        let spaces = " ".repeat(50);
+        let cases = [
+            (format!("H {words}{spaces}"), TruncateFrom::End),
+            (format!("{spaces}{words}H"), TruncateFrom::Start),
+            (format!("{spaces}H {words}"), TruncateFrom::End),
+            (format!("{words}H{spaces}"), TruncateFrom::Start),
+        ];
+        for scale_factor in [1., 2.] {
+            for (text, from) in &cases {
+                let (bounds, glyphs, layout) = draw(text, 48., Some(*from), scale_factor);
+                let case = format!("{:?} from {from:?} at {scale_factor}", layout.text());
+                assert!(layout.text().contains('…'), "{case}");
+                assert!(bounds.size.width <= px(48.), "{case}: {bounds:?}");
+                assert_ink_within(bounds, &glyphs, &case);
+            }
+        }
+    }
+
+    #[test]
+    fn text_whose_ink_fits_shows_whole_though_its_spaces_dont() {
+        // About 13 px of ink, alone and between 20 px of spaces, in a box as wide as the ink,
+        // which its bearings and spaces don't fit.
+        let spaces = " ".repeat(10);
+        let text = format!("{spaces}HH{spaces}");
+        for text in [text.as_str(), "HH"] {
+            for from in [TruncateFrom::End, TruncateFrom::Start] {
+                for scale_factor in [1., 2.] {
+                    let (bounds, glyphs, layout) =
+                        draw(text, CONTENT_WIDTH, Some(from), scale_factor);
+                    let case = format!("{text:?} from {from:?} at {scale_factor}");
+                    assert_eq!(layout.text(), text, "{case}");
+                    assert_sides_at_ink(bounds, &glyphs, scale_factor, &case);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mark_shaping_raises_counts_toward_fallback_ink() {
+        let text = format!("\u{0628}{FATHA}");
+        for scale_factor in [1., 2.] {
+            let (bounds, glyphs, _) = draw(&text, CONTENT_WIDTH, None, scale_factor);
+            let top = glyphs.iter().map(|glyph| glyph.0).fold(f32::MAX, f32::min);
+            let bottom = glyphs.iter().map(|glyph| glyph.1).fold(0., f32::max);
+            // The mark tops the ink at 8 px above the baseline, the letter ends on it.
+            assert_eq!(bottom - top, 8.);
+            assert_eq!(bounds.bottom(), px(bottom), "at {scale_factor}");
+            let centre = (top + bottom) / 2.;
+            let box_centre = (bounds.top() + bounds.bottom()).as_f32() / 2.;
+            assert!(
+                (centre - box_centre).abs() <= 0.5 / scale_factor,
+                "{bounds:?}"
+            );
+        }
     }
 }
