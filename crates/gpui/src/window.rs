@@ -2675,6 +2675,32 @@ impl Window {
         &self.text_system
     }
 
+    /// Where the ink of a glyph lands when this window paints it at `font_size`, hinted as the
+    /// platform paints it, from the glyph's origin on the baseline with y growing down.
+    /// `is_emoji` is the shaped glyph's, and a color glyph's ink is its alpha. `None` for a glyph
+    /// that paints nothing, such as a space.
+    ///
+    /// Each edge falls where a straight edge covering its pixels as much would fall, to a
+    /// fraction of a device pixel, so a curve's extreme counts as far as it darkens them. The
+    /// glyph is rasterized with its origin on a whole pixel. Painted at another horizontal
+    /// subpixel offset, its sides move with the offset and may differ by a fraction of a pixel.
+    /// The result is cached, like the glyph's raster bounds.
+    pub fn glyph_ink_bounds(
+        &self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        is_emoji: bool,
+    ) -> Result<Option<Bounds<Pixels>>> {
+        self.text_system.glyph_ink_bounds(
+            font_id,
+            glyph_id,
+            font_size,
+            self.scale_factor(),
+            is_emoji,
+        )
+    }
+
     /// The current text style. Which is composed of all the style refinements provided to `with_text_style`.
     pub fn text_style(&self) -> TextStyle {
         let mut style = TextStyle::default();

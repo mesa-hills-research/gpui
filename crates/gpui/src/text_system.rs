@@ -14,8 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
-    StrikethroughStyle, TextRenderingMode, UnderlineStyle, px,
+    Bounds, DevicePixels, Hsla, IsZero as _, Pixels, PlatformTextSystem, Point, Result,
+    SharedString, Size, StrikethroughStyle, TextRenderingMode, UnderlineStyle, point, px, size,
 };
 use anyhow::{Context as _, anyhow};
 use collections::{FxHashMap, FxHashSet};
@@ -233,6 +233,7 @@ pub struct TextSystem {
     font_ids_by_font: RwLock<FxHashMap<Font, Result<FontId>>>,
     font_metrics: RwLock<FxHashMap<FontId, FontMetrics>>,
     raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
+    glyph_ink_bounds: RwLock<FxHashMap<RenderGlyphParams, Option<Bounds<Pixels>>>>,
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<LineWrapper>>>,
     font_runs_pool: Mutex<Vec<Vec<FontRun>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
@@ -250,6 +251,7 @@ impl TextSystem {
             platform_text_system,
             font_metrics: RwLock::default(),
             raster_bounds: RwLock::default(),
+            glyph_ink_bounds: RwLock::default(),
             font_ids_by_font: RwLock::default(),
             wrapper_pool: Mutex::default(),
             font_runs_pool: Mutex::default(),
@@ -589,6 +591,47 @@ impl TextSystem {
             .rasterize_glyph(params, raster_bounds)
     }
 
+    /// Where the ink of a glyph lands when it is painted at `font_size` on a display of
+    /// `scale_factor`. See [`Window::glyph_ink_bounds`](crate::Window::glyph_ink_bounds), which
+    /// keeps the rasterizing on the thread the window paints on, as some platforms need.
+    pub(crate) fn glyph_ink_bounds(
+        &self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        scale_factor: f32,
+        is_emoji: bool,
+    ) -> Result<Option<Bounds<Pixels>>> {
+        let params = RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant: Point::default(),
+            scale_factor,
+            is_emoji,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        if let Some(bounds) = self.glyph_ink_bounds.read().get(&params) {
+            return Ok(*bounds);
+        }
+        let raster_bounds = self.raster_bounds(&params)?;
+        let bounds = if raster_bounds.is_zero() {
+            None
+        } else {
+            let (size, pixels) = self.rasterize_glyph(&params)?;
+            coverage_bounds(&pixels, size).map(|ink| {
+                let origin = raster_bounds.origin.map(|value| value.0 as f32);
+                Bounds {
+                    origin: (origin + ink.origin).map(|value| px(value / scale_factor)),
+                    size: ink.size.map(|value| px(value / scale_factor)),
+                }
+            })
+        };
+        self.glyph_ink_bounds.write().insert(params, bounds);
+        Ok(bounds)
+    }
+
     /// Returns the dilation level to use for a glyph painted in the given color.
     pub(crate) fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
         self.platform_text_system.glyph_dilation_for_color(color)
@@ -604,6 +647,63 @@ impl TextSystem {
         self.platform_text_system
             .recommended_rendering_mode(font_id, font_size)
     }
+}
+
+/// The bounds of the ink in a rasterized glyph of size `raster`, in device pixels from its top left
+/// corner, with edges to a fraction of a pixel. A glyph has one byte of coverage per pixel, or
+/// four for color, whose last is alpha. `None` when nothing is covered.
+fn coverage_bounds(pixels: &[u8], raster: Size<DevicePixels>) -> Option<Bounds<f32>> {
+    let (width, height) = (
+        raster.width.0.max(0) as usize,
+        raster.height.0.max(0) as usize,
+    );
+    if width == 0 || height == 0 || pixels.len() < width * height {
+        return None;
+    }
+    let stride = pixels.len() / (width * height);
+    let coverage = |x: usize, y: usize| {
+        let pixel = &pixels[(y * width + x) * stride..][..stride];
+        *pixel.last().unwrap_or(&0) as f32
+    };
+    let rows: Vec<f32> = (0..height)
+        .map(|y| (0..width).map(|x| coverage(x, y)).fold(0., f32::max))
+        .collect();
+    let columns: Vec<f32> = (0..width)
+        .map(|x| (0..height).map(|y| coverage(x, y)).fold(0., f32::max))
+        .collect();
+    let max = rows.iter().copied().fold(0., f32::max);
+    if max <= 0. {
+        return None;
+    }
+    let normalize = |profile: Vec<f32>| profile.into_iter().map(|value| value / max).collect();
+    let (rows, columns): (Vec<f32>, Vec<f32>) = (normalize(rows), normalize(columns));
+    let (left, right) = (leading_edge(&columns)?, trailing_edge(&columns)?);
+    let (top, bottom) = (leading_edge(&rows)?, trailing_edge(&rows)?);
+    Some(Bounds {
+        origin: point(left, top),
+        size: size(right - left, bottom - top),
+    })
+}
+
+/// Where the ink of a profile of rows (or columns) starts, to a fraction of a pixel. It is the
+/// first solid row less the coverage of the faint ones before it, so an edge 0.3 into a pixel,
+/// which covers 0.7 of it, comes out at 0.3.
+fn leading_edge(profile: &[f32]) -> Option<f32> {
+    const SOLID: f32 = 0.75;
+    const FAINT: f32 = 0.04;
+    let first = profile.iter().position(|&coverage| coverage > FAINT)?;
+    let solid = first
+        + profile[first..]
+            .iter()
+            .position(|&coverage| coverage >= SOLID)?;
+    let partial: f32 = profile[first..solid].iter().sum();
+    Some(solid as f32 - partial)
+}
+
+/// Where the ink of a profile ends. See [`leading_edge`].
+fn trailing_edge(profile: &[f32]) -> Option<f32> {
+    let reversed: Vec<f32> = profile.iter().rev().copied().collect();
+    Some(profile.len() as f32 - leading_edge(&reversed)?)
 }
 
 /// The GPUI text layout subsystem.
@@ -1510,5 +1610,139 @@ mod missing_glyph_tests {
 
     fn missing_glyph(grapheme: &'static str) -> MissingGlyph {
         MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
+    }
+}
+
+#[cfg(test)]
+mod glyph_ink_tests {
+    use super::*;
+    use crate::NoopTextSystem;
+
+    /// A text system whose every glyph rasterizes to `pixels`, placed at `bounds` from the glyph's
+    /// origin, and which counts the glyphs it rasterizes.
+    struct MaskTextSystem {
+        bounds: Bounds<DevicePixels>,
+        pixels: Vec<u8>,
+        rasterized: AtomicUsize,
+    }
+
+    impl PlatformTextSystem for MaskTextSystem {
+        fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+            NoopTextSystem.add_fonts(fonts)
+        }
+        fn all_font_names(&self) -> Vec<String> {
+            NoopTextSystem.all_font_names()
+        }
+        fn font_id(&self, descriptor: &Font) -> Result<FontId> {
+            NoopTextSystem.font_id(descriptor)
+        }
+        fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+            NoopTextSystem.font_metrics(font_id)
+        }
+        fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+            NoopTextSystem.typographic_bounds(font_id, glyph_id)
+        }
+        fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+            NoopTextSystem.advance(font_id, glyph_id)
+        }
+        fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+            NoopTextSystem.glyph_for_char(font_id, ch)
+        }
+        fn glyph_raster_bounds(&self, _: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+            Ok(self.bounds)
+        }
+        fn rasterize_glyph(
+            &self,
+            _: &RenderGlyphParams,
+            raster_bounds: Bounds<DevicePixels>,
+        ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+            self.rasterized.fetch_add(1, Ordering::SeqCst);
+            Ok((raster_bounds.size, self.pixels.clone()))
+        }
+        fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+            NoopTextSystem.layout_line(text, font_size, runs)
+        }
+        fn recommended_rendering_mode(&self, font_id: FontId, size: Pixels) -> TextRenderingMode {
+            NoopTextSystem.recommended_rendering_mode(font_id, size)
+        }
+    }
+
+    fn text_system(bounds: Bounds<DevicePixels>, pixels: Vec<u8>) -> Arc<TextSystem> {
+        Arc::new(TextSystem::new(Arc::new(MaskTextSystem {
+            bounds,
+            pixels,
+            rasterized: AtomicUsize::new(0),
+        })))
+    }
+
+    fn device_bounds(x: i32, y: i32, width: i32, height: i32) -> Bounds<DevicePixels> {
+        Bounds {
+            origin: point(DevicePixels(x), DevicePixels(y)),
+            size: size(DevicePixels(width), DevicePixels(height)),
+        }
+    }
+
+    #[test]
+    fn ink_edges_fall_where_partial_rows_put_them() {
+        // A 3 × 4 glyph raster whose top row is 0.2 covered and whose right column is half
+        // covered, placed 1 right of the origin and 4 above the baseline, at scale 2.
+        #[rustfmt::skip]
+        let pixels = vec![
+            51, 51, 25,
+            255, 255, 128,
+            255, 255, 128,
+            255, 255, 128,
+        ];
+        let system = text_system(device_bounds(1, -4, 3, 4), pixels);
+        let ink = system
+            .glyph_ink_bounds(FontId(0), GlyphId(1), px(12.), 2., false)
+            .unwrap()
+            .unwrap();
+        let close = |a: Pixels, b: f32| (a.as_f32() - b).abs() < 0.01;
+        // In device pixels, the ink starts 1 right of the origin and 3.2 above the baseline, and
+        // ends half into the right column and on the baseline.
+        assert!(close(ink.origin.x, 1. / 2.), "{ink:?}");
+        assert!(close(ink.origin.y, -3.2 / 2.), "{ink:?}");
+        assert!(close(ink.size.width, 2.5 / 2.), "{ink:?}");
+        assert!(close(ink.size.height, 3.2 / 2.), "{ink:?}");
+    }
+
+    #[test]
+    fn color_glyphs_count_by_alpha_and_results_are_cached() {
+        // A 2 × 2 color raster whose bottom row is transparent.
+        let pixels = vec![9, 9, 9, 255, 9, 9, 9, 255, 9, 9, 9, 0, 9, 9, 9, 0];
+        let mask = Arc::new(MaskTextSystem {
+            bounds: device_bounds(0, -2, 2, 2),
+            pixels,
+            rasterized: AtomicUsize::new(0),
+        });
+        let system = TextSystem::new(mask.clone());
+        for _ in 0..2 {
+            let ink = system
+                .glyph_ink_bounds(FontId(0), GlyphId(2), px(12.), 1., true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(ink.origin, point(px(0.), px(-2.)));
+            assert_eq!(ink.size, size(px(2.), px(1.)));
+        }
+        assert_eq!(mask.rasterized.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_glyph_that_paints_nothing_has_no_ink() {
+        let system = text_system(device_bounds(0, 0, 0, 0), Vec::new());
+        assert_eq!(
+            system
+                .glyph_ink_bounds(FontId(0), GlyphId(1), px(12.), 1., false)
+                .unwrap(),
+            None
+        );
+        let system = text_system(device_bounds(0, -2, 2, 2), vec![0; 4]);
+        assert_eq!(
+            system
+                .glyph_ink_bounds(FontId(0), GlyphId(1), px(12.), 1., false)
+                .unwrap(),
+            None
+        );
     }
 }

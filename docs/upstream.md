@@ -438,6 +438,16 @@ adds the same line.
   `src/text_system/line.rs`, behind `test-support`. `Window::painted_text` gives each row of text
   the last frame painted, with the device pixel row and column its glyphs stand on and the content
   mask it was painted in, which a test reads to follow lines of text from frame to frame.
+- **Glyph ink bounds**, in `mhr-gpui`'s `src/text_system.rs` and `src/window.rs`.
+  `Window::glyph_ink_bounds` gives where a glyph's ink lands as the platform paints it at a font
+  size in that window, from the glyph's origin on its baseline, hinting and color emoji included.
+  It rasterizes on the window's thread, which Windows needs for color glyphs. Typographic bounds can't
+  stand in, since Linux's text system gives each glyph's advance box for them, and raster bounds
+  are whole pixels that take in any faint fringe. Each edge falls where a straight edge covering
+  its pixels as much would, to a fraction of a device pixel. The glyph is rasterized once through
+  the platform with its origin on a whole pixel, and the result is cached. GPUI Kit aligns text
+  by its ink with it. The tests at the end of `text_system.rs` use a text system that rasterizes
+  every glyph to a given mask.
 
 ## The mobile crate
 
