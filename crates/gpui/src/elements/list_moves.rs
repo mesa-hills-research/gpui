@@ -500,107 +500,38 @@ impl StateInner {
         let end_showed = moves.report.end_shows;
         let start = place;
 
-        // The frame's moves, in order.
+        // The frame's moves, in order, each kept with the whole device pixels it scrolls.
         let queue = std::mem::take(&mut moves.queue);
         let mut effects = Vec::with_capacity(queue.len());
+        let mut applied = Vec::with_capacity(queue.len());
         for what in queue {
             if what.places() {
                 moves.coast_ended = true;
             }
-            let before = place;
-            match what {
-                ListMove::Scroll { delta, gesture } => {
-                    // (A coast moves nothing once the view was placed since it began.)
-                    if !(gesture.coasting && moves.coast_ended) {
-                        if !gesture.coasting {
-                            moves.coast_ended = false;
-                        }
-                        let whole = moves.carry_scroll(delta, gesture, scale);
-                        place = if whole > 0. {
-                            let below =
-                                end_below(&mut rows, place, room, whole, render, window, cx);
-                            let down = match below {
-                                Some(below) => whole.min(below.max(0.)),
-                                None => whole,
-                            };
-                            forward(&mut rows, place, down, render, window, cx)
-                        } else {
-                            back(&mut rows, place, -whole, render, window, cx)
-                        };
-                    }
+            // (A coast moves nothing once the view was placed since it began.)
+            let mut whole = 0.;
+            if let ListMove::Scroll { delta, gesture } = what
+                && !(gesture.coasting && moves.coast_ended)
+            {
+                if !gesture.coasting {
+                    moves.coast_ended = false;
                 }
-                ListMove::Thumb { to: Some(to) } | ListMove::To(to) => {
-                    let blank_before = end_below(&mut rows, place, room, 0., render, window, cx)
-                        .is_some_and(|below| below < 0.);
-                    place = Place {
-                        ix: to.item_ix.min(count),
-                        offset: device(to.offset_in_item).max(0.),
-                    };
-                    // (A place past the end, as rows estimated taller than they draw give,
-                    // stops where the end meets the bottom edge, unless the view was there.)
-                    if !blank_before
-                        && end_below(&mut rows, place, room, 0., render, window, cx)
-                            .is_some_and(|below| below < 0.)
-                    {
-                        place = end_place(&mut rows, room, render, window, cx);
-                    }
-                }
-                ListMove::Thumb { to: None } => {
-                    if end_below(&mut rows, place, room, 0., render, window, cx)
-                        .is_none_or(|below| below > 0.)
-                    {
-                        place = end_place(&mut rows, room, render, window, cx);
-                    }
-                }
-                ListMove::ToEnd => place = end_place(&mut rows, room, render, window, cx),
-                ListMove::CloseBlank => {
-                    let blank = end_below(&mut rows, place, room, 0., render, window, cx)
-                        .is_some_and(|below| below < 0.);
-                    if blank && place != (Place { ix: 0, offset: 0. }) {
-                        place = end_place(&mut rows, room, render, window, cx);
-                    }
-                }
-                ListMove::ToStart => place = Place { ix: 0, offset: 0. },
-                ListMove::Reveal(ix) if ix < count => {
-                    let top = top_of(&mut rows, place, ix, room, render, window, cx);
-                    let row = rows.height(ix, render, window, cx);
-                    match top {
-                        Some(top) if top < 0. => place = Place { ix, offset: 0. },
-                        Some(top) if top + row > room => {
-                            let down = (top + row - room).min(top);
-                            place = forward(&mut rows, place, down, render, window, cx);
-                        }
-                        Some(_) => {}
-                        None => place = Place { ix, offset: 0. },
-                    }
-                }
-                ListMove::Reveal(_) => {}
-                ListMove::KeepTop { ix, by } => {
-                    if let Some(&(_, drawn)) = moves.drawn.iter().find(|(drawn, _)| *drawn == ix) {
-                        // The row's top below the rows' top edge, where it goes.
-                        let target = device(drawn) + device(by) - top_pad;
-                        place = if target >= 0. {
-                            back(
-                                &mut rows,
-                                Place { ix, offset: 0. },
-                                target,
-                                render,
-                                window,
-                                cx,
-                            )
-                        } else {
-                            forward(
-                                &mut rows,
-                                Place { ix, offset: 0. },
-                                -target,
-                                render,
-                                window,
-                                cx,
-                            )
-                        };
-                    }
-                }
+                whole = moves.carry_scroll(delta, gesture, scale);
             }
+            let before = place;
+            place = apply(
+                what,
+                place,
+                whole,
+                room,
+                top_pad,
+                &moves.drawn,
+                &mut rows,
+                render,
+                window,
+                cx,
+            );
+            applied.push((what, whole));
             let moved = position(&rows, before, place);
             let end_shows = end_below(&mut rows, place, room, 0., render, window, cx)
                 .is_some_and(|below| below <= 0.);
@@ -625,49 +556,48 @@ impl StateInner {
 
         // What the frame does with the end, and with a view of another height.
         let grew = moves.height.map_or(0., |old| view - device(old));
-        let shorter = (-grew).max(0.);
         if follow == Follow::Again {
             moves.give_back = 0.;
         }
-        match follow {
-            Follow::Yes | Follow::Again => {
-                // A view that got shorter took the blank below the end first and then put the end
-                // below its bottom edge by the rest, measured where the frame started, before its
-                // moves. A taller view gives that much back.
-                if shorter > 0. {
-                    moves.give_back +=
-                        end_below(&mut rows, start, room, shorter, render, window, cx)
-                            .map_or(shorter, |below| below.clamp(0., shorter));
-                }
-                if grew > 0. {
+        if grew > 0. {
+            match follow {
+                Follow::Yes | Follow::Again => {
                     let give = grew.min(moves.give_back);
                     let given = back(&mut rows, place, give, render, window, cx);
                     moves.give_back -= position(&rows, place, given);
                     place = given;
                 }
-                // What came takes the blank and then moves the lines up, and a blank that
-                // would fill the whole view brings the end down.
-                let below = end_below(&mut rows, place, room, room, render, window, cx);
-                if below.is_none_or(|below| below > 0. || (-below >= room && room > 0.)) {
-                    place = end_place(&mut rows, room, render, window, cx);
-                }
+                Follow::ToEnd | Follow::No => moves.give_back -= grew.min(moves.give_back),
             }
-            Follow::ToEnd => {
-                place = end_place(&mut rows, room, render, window, cx);
-                if shorter > 0. {
-                    // With the blank closed, the view of the last height would have its end on
-                    // its own bottom edge, as much further up the list as this one is shorter.
-                    let taller = back(&mut rows, place, shorter, render, window, cx);
-                    moves.give_back += position(&rows, place, taller);
-                } else {
-                    moves.give_back -= grew.min(moves.give_back);
-                }
+        }
+        place = finish(follow, &mut rows, place, room, render, window, cx);
+        // A shorter view leaves the lines further down the list than the same frame would leave a
+        // view of the last height, and a taller view gives that back. So a blank the frame keeps
+        // comes back, and one it closed stays closed.
+        let last_room = moves
+            .height
+            .map(|old| (device(old) - top_pad - bottom_pad).max(0.))
+            .filter(|&last_room| last_room > room);
+        if let Some(last_room) = last_room
+            && follow != Follow::No
+        {
+            let mut taller = start;
+            for &(what, whole) in &applied {
+                taller = apply(
+                    what,
+                    taller,
+                    whole,
+                    last_room,
+                    top_pad,
+                    &moves.drawn,
+                    &mut rows,
+                    render,
+                    window,
+                    cx,
+                );
             }
-            Follow::No => {
-                if grew > 0. {
-                    moves.give_back -= grew.min(moves.give_back);
-                }
-            }
+            let taller = finish(follow, &mut rows, taller, last_room, render, window, cx);
+            moves.give_back += position(&rows, place, taller).clamp(0., last_room - room);
         }
 
         // The rows on the screen, from the place.
@@ -820,6 +750,121 @@ impl Moves {
             self.carry = 0.;
         }
         whole
+    }
+}
+
+/// Where `what` puts the view from `place`, with `room` for the rows. A scroll moves `whole`
+/// device pixels, and `drawn` holds the rows the last layout drew.
+#[allow(clippy::too_many_arguments)]
+fn apply(
+    what: ListMove,
+    place: Place,
+    whole: f64,
+    room: f64,
+    top_pad: f64,
+    drawn: &[(usize, Pixels)],
+    rows: &mut Rows,
+    render: &mut RenderItemFn,
+    window: &mut Window,
+    cx: &mut App,
+) -> Place {
+    let count = rows.count;
+    match what {
+        ListMove::Scroll { .. } if whole > 0. => {
+            let below = end_below(rows, place, room, whole, render, window, cx);
+            let down = match below {
+                Some(below) => whole.min(below.max(0.)),
+                None => whole,
+            };
+            forward(rows, place, down, render, window, cx)
+        }
+        ListMove::Scroll { .. } => back(rows, place, -whole, render, window, cx),
+        ListMove::Thumb { to: Some(to) } | ListMove::To(to) => {
+            let blank_before = end_below(rows, place, room, 0., render, window, cx)
+                .is_some_and(|below| below < 0.);
+            let place = Place {
+                ix: to.item_ix.min(count),
+                offset: rows.device(to.offset_in_item).max(0.),
+            };
+            // (A place past the end, as rows estimated taller than they draw give, stops where
+            // the end meets the bottom edge, unless the view was there.)
+            if !blank_before
+                && end_below(rows, place, room, 0., render, window, cx)
+                    .is_some_and(|below| below < 0.)
+            {
+                return end_place(rows, room, render, window, cx);
+            }
+            place
+        }
+        ListMove::Thumb { to: None } => {
+            if end_below(rows, place, room, 0., render, window, cx).is_none_or(|below| below > 0.) {
+                return end_place(rows, room, render, window, cx);
+            }
+            place
+        }
+        ListMove::ToEnd => end_place(rows, room, render, window, cx),
+        ListMove::CloseBlank => {
+            let blank = end_below(rows, place, room, 0., render, window, cx)
+                .is_some_and(|below| below < 0.);
+            if blank && place != (Place { ix: 0, offset: 0. }) {
+                return end_place(rows, room, render, window, cx);
+            }
+            place
+        }
+        ListMove::ToStart => Place { ix: 0, offset: 0. },
+        ListMove::Reveal(ix) if ix < count => {
+            let top = top_of(rows, place, ix, room, render, window, cx);
+            let row = rows.height(ix, render, window, cx);
+            match top {
+                Some(top) if top < 0. => Place { ix, offset: 0. },
+                Some(top) if top + row > room => {
+                    let down = (top + row - room).min(top);
+                    forward(rows, place, down, render, window, cx)
+                }
+                Some(_) => place,
+                None => Place { ix, offset: 0. },
+            }
+        }
+        ListMove::Reveal(_) => place,
+        ListMove::KeepTop { ix, by } => {
+            let Some(&(_, drawn)) = drawn.iter().find(|(drawn, _)| *drawn == ix) else {
+                return place;
+            };
+            // The row's top below the rows' top edge, where it goes.
+            let target = rows.device(drawn) + rows.device(by) - top_pad;
+            let row = Place { ix, offset: 0. };
+            if target >= 0. {
+                back(rows, row, target, render, window, cx)
+            } else {
+                forward(rows, row, -target, render, window, cx)
+            }
+        }
+    }
+}
+
+/// Where the frame leaves the view from `place`, with `room` for the rows, by what the app
+/// decided it does with the end.
+fn finish(
+    follow: Follow,
+    rows: &mut Rows,
+    place: Place,
+    room: f64,
+    render: &mut RenderItemFn,
+    window: &mut Window,
+    cx: &mut App,
+) -> Place {
+    match follow {
+        Follow::Yes | Follow::Again => {
+            // What came takes the blank and then moves the lines up, and a blank that would
+            // fill the whole view brings the end down.
+            let below = end_below(rows, place, room, room, render, window, cx);
+            if below.is_none_or(|below| below > 0. || (-below >= room && room > 0.)) {
+                return end_place(rows, room, render, window, cx);
+            }
+            place
+        }
+        Follow::ToEnd => end_place(rows, room, render, window, cx),
+        Follow::No => place,
     }
 }
 

@@ -491,33 +491,65 @@ fn the_end_asked_for_as_the_view_gets_shorter_stays_on_the_edge_as_it_grows_back
 }
 
 #[gpui::test]
+fn the_end_asked_for_as_the_view_gets_shorter_closes_the_blank_for_good(cx: &mut TestAppContext) {
+    for scale in SCALES {
+        for shorter in [24., 48., 260.] {
+            let mut rows = Rows::new(cx, turns(40), scale);
+            let last = rows.heights.borrow().len() - 1;
+            rows.heights.borrow_mut()[last] += 200.;
+            rows.state.remeasure_items(last..last + 1);
+            rows.draw();
+            rows.heights.borrow_mut()[last] -= 40.;
+            rows.state.remeasure_items(last..last + 1);
+            rows.draw();
+            assert_eq!(rows.blank(), (40. * scale) as f64, "at {scale}");
+            rows.state.queue_move(ListMove::ToEnd);
+            rows.height = HEIGHT - shorter;
+            rows.draw();
+            assert_eq!(rows.state.report().follow, Follow::Yes, "at {scale}");
+            assert_eq!(rows.blank(), 0., "at {scale}, {shorter} shorter");
+            rows.height = HEIGHT;
+            rows.draw();
+            assert_eq!(rows.blank(), 0., "at {scale}, {shorter} shorter");
+        }
+    }
+}
+
+#[gpui::test]
 fn a_row_kept_on_its_place_as_the_view_gets_shorter_stays_as_it_grows_back(
     cx: &mut TestAppContext,
 ) {
     for scale in SCALES {
-        let mut rows = Rows::new(cx, turns(40), scale);
-        let last = rows.heights.borrow().len() - 1;
-        rows.heights.borrow_mut()[last] += 200.;
-        rows.state.remeasure_items(last..last + 1);
-        rows.draw();
-        rows.heights.borrow_mut()[last] -= 120.;
-        rows.state.remeasure_items(last..last + 1);
-        rows.draw();
-        // The space above a row shrinks by 24 as a view 72 shorter takes 72 of the 120 blank.
-        let row = rows.tops()[4].0;
-        let top = rows.top(row);
-        rows.state.queue_move(ListMove::KeepTop {
-            ix: row,
-            by: px(-24.),
-        });
-        rows.height = HEIGHT - 72.;
-        rows.draw();
-        assert_eq!(rows.state.report().follow, Follow::Yes, "at {scale}");
-        assert_eq!(rows.top(row), top - (24. * scale) as f64, "at {scale}");
-        let kept = rows.tops();
-        rows.height = HEIGHT;
-        rows.draw();
-        assert_eq!(rows.tops()[..kept.len()], kept[..], "at {scale}");
+        // The space above a row shrinks by 24, which adds to the blank, as the view gets
+        // shorter by less than that blank.
+        for (blank, shorter) in [(120., 72.), (40., 48.)] {
+            let mut rows = Rows::new(cx, turns(40), scale);
+            let last = rows.heights.borrow().len() - 1;
+            rows.heights.borrow_mut()[last] += 200.;
+            rows.state.remeasure_items(last..last + 1);
+            rows.draw();
+            rows.heights.borrow_mut()[last] -= blank;
+            rows.state.remeasure_items(last..last + 1);
+            rows.draw();
+            let row = rows.tops()[4].0;
+            let top = rows.top(row);
+            rows.state.queue_move(ListMove::KeepTop {
+                ix: row,
+                by: px(-24.),
+            });
+            rows.height = HEIGHT - shorter;
+            rows.draw();
+            assert_eq!(rows.state.report().follow, Follow::Yes, "at {scale}");
+            assert_eq!(rows.top(row), top - (24. * scale) as f64, "at {scale}");
+            let kept = rows.tops();
+            rows.height = HEIGHT;
+            rows.draw();
+            assert_eq!(
+                rows.tops()[..kept.len()],
+                kept[..],
+                "at {scale}, {blank} blank, {shorter} shorter"
+            );
+        }
     }
 }
 
