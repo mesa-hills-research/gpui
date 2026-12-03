@@ -114,7 +114,8 @@ Version 0.1.9 covers nine, since only `mhr-gpui` changed and the other eight pin
 `mhr-gpui-macros` pins nothing that changed, so it stays at 0.1.8 and the others pin it there.
 Version 0.2.0 covers the same nine, since `mhr-gpui` and the platform crates changed and the
 rest pin `mhr-gpui`. It is 0.2 because a new public field of `ScrollWheelEvent` breaks code that
-writes one out field by field.
+writes one out field by field. Version 0.2.1 covers the same nine, since only `mhr-gpui` changed
+and the other eight pin it.
 The rest stay at 0.1.0, and the new versions pin them at `=0.1.0`.
 `git diff --stat <last release> HEAD -- crates tooling` shows what changed. Publish the crates of
 the release by name, since cargo refuses a version that's already on crates.io. The command below

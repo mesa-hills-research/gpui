@@ -5,6 +5,42 @@ version, and a requirement such as `version = "0.1"` picks up the newest 0.1.x o
 [docs/upstream.md](docs/upstream.md#changes-to-the-gpui-crates) describes each change in more
 detail.
 
+## 0.2.1
+
+Published as `mhr-gpui`, `mhr-gpui-wgpu`, `mhr-gpui-linux`, `mhr-gpui-windows`,
+`mhr-gpui-macos`, `mhr-gpui-apple`, `mhr-gpui-web`, `mhr-gpui-platform` and
+`mhr-gpui-screenshot`, the same nine as 0.2.0. They pin each other exactly, so an app that uses
+several of them gets them all at 0.2.1. `mhr-gpui-macros` has no change and stays at 0.1.8, and
+the other crates stay at 0.1.0.
+
+### Lists
+
+- A list laid out by queued moves that follows its end puts back the lines a shorter view moved up
+  when the view grows back, and adds no blank below the end. It added blank after the view got
+  shorter by more than its new height, as under a tall panel, after a scroll down or
+  `ListMove::ToEnd` in the frame it got shorter, and after any shorter frame that followed with
+  `Follow::ToEnd`. A blank that a move in that frame closed stays closed, and a row kept on its
+  place stays where its move put it.
+
+### Text
+
+- `StyledText::text_box_trim` trims a text element's box to its ink, as CSS's `text-box-trim`
+  does with `text-box-edge: cap alphabetic`, so alignment, gaps and padding measure from what the
+  text paints. The box runs from the cap top of the first line to the baseline of the last, and
+  across a single start-aligned line from its first glyph's ink to its last's. It's measured from
+  the lines as shaped, wrapped and truncated at the width the text is given, and painting and hit
+  testing move with it.
+- `Window::glyph_ink_bounds` gives where a glyph's ink lands as the window paints it at a font
+  size, from the glyph's origin on its baseline, with hinting and color glyphs included and each
+  edge to a fraction of a device pixel. Typographic bounds and whole-pixel raster bounds can't
+  stand in for it.
+
+### SVG
+
+- An SVG drawing that starts above its element, such as tall art in a square, paints at the same
+  place relative to its element wherever the element is. It landed a device pixel lower when it
+  started above the window's top edge.
+
 ## 0.2.0
 
 Published as `mhr-gpui`, `mhr-gpui-wgpu`, `mhr-gpui-linux`, `mhr-gpui-windows`,
