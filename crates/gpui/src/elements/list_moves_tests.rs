@@ -110,6 +110,7 @@ struct Rows {
     heights: Rc<RefCell<Vec<f32>>>,
     choice: Rc<Cell<bool>>,
     scale: f32,
+    width: f32,
     height: f32,
     padding: f32,
 }
@@ -127,6 +128,7 @@ impl Rows {
             heights: Rc::new(RefCell::new(heights)),
             choice: Rc::new(Cell::new(true)),
             scale,
+            width: WIDTH,
             height: HEIGHT,
             padding: 0.,
         };
@@ -144,7 +146,7 @@ impl Rows {
         let view = self.cx.update(|_, cx| cx.new(|_| view));
         self.cx.draw(
             point(px(0.), px(0.)),
-            size(px(WIDTH), px(self.height)),
+            size(px(self.width), px(self.height)),
             |_, _| view.into_any_element(),
         );
     }
@@ -401,7 +403,7 @@ fn the_end_asked_for_drops_the_rest_of_a_coast(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_shorter_view_and_the_same_taller_one_put_every_line_back(cx: &mut TestAppContext) {
     for scale in SCALES {
-        for blank in [0., 24., 120.] {
+        for blank in [0., 24., 120., 200.] {
             let mut rows = Rows::new(cx, turns(40), scale);
             let last = rows.heights.borrow().len() - 1;
             rows.heights.borrow_mut()[last] += 200.;
@@ -411,18 +413,157 @@ fn a_shorter_view_and_the_same_taller_one_put_every_line_back(cx: &mut TestAppCo
             rows.state.remeasure_items(last..last + 1);
             rows.draw();
             let before = rows.tops();
-            for grow in [72., 24.] {
-                rows.height = HEIGHT - grow;
+            // From 260 shorter on, the view loses more than it keeps.
+            for shorter in [72., 24., 260., 352., 400.] {
+                rows.height = HEIGHT - shorter;
                 rows.draw();
                 rows.height = HEIGHT;
                 rows.draw();
                 assert_eq!(
                     rows.tops(),
                     before,
-                    "at {scale}, {blank} blank, {grow} taller"
+                    "at {scale}, {blank} blank, {shorter} shorter"
                 );
             }
         }
+    }
+}
+
+#[gpui::test]
+fn a_readers_lines_stay_as_the_view_gets_shorter_and_taller_again(cx: &mut TestAppContext) {
+    for scale in SCALES {
+        for shorter in [72., 260., 400.] {
+            let mut rows = Rows::new(cx, turns(40), scale);
+            rows.scroll(-120., ScrollGesture::step());
+            rows.draw();
+            let (before, top) = (rows.tops(), rows.state.logical_scroll_top());
+            rows.height = HEIGHT - shorter;
+            rows.draw();
+            assert_eq!(
+                rows.state.logical_scroll_top(),
+                top,
+                "at {scale}, {shorter} shorter"
+            );
+            rows.height = HEIGHT;
+            rows.draw();
+            assert_eq!(rows.tops(), before, "at {scale}, {shorter} shorter");
+            assert!(!rows.choice.get(), "at {scale}, {shorter} shorter");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_followers_scroll_down_as_the_view_gets_shorter_is_given_back(cx: &mut TestAppContext) {
+    for scale in SCALES {
+        for shorter in [72., 260.] {
+            let mut rows = Rows::new(cx, turns(40), scale);
+            let before = rows.tops();
+            rows.scroll(40., ScrollGesture::step());
+            rows.height = HEIGHT - shorter;
+            rows.draw();
+            assert_eq!(rows.state.report().follow, Follow::Yes, "at {scale}");
+            rows.height = HEIGHT;
+            rows.draw();
+            assert_eq!(rows.tops(), before, "at {scale}, {shorter} shorter");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_end_asked_for_as_the_view_gets_shorter_stays_on_the_edge_as_it_grows_back(
+    cx: &mut TestAppContext,
+) {
+    for scale in SCALES {
+        for shorter in [72., 260.] {
+            let mut rows = Rows::new(cx, turns(40), scale);
+            let end = rows.tops();
+            rows.scroll(-120., ScrollGesture::step());
+            rows.draw();
+            rows.state.queue_move(ListMove::ToEnd);
+            rows.height = HEIGHT - shorter;
+            rows.draw();
+            assert_eq!(rows.state.report().follow, Follow::Again, "at {scale}");
+            rows.height = HEIGHT;
+            rows.draw();
+            assert_eq!(rows.tops(), end, "at {scale}, {shorter} shorter");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_row_kept_on_its_place_as_the_view_gets_shorter_stays_as_it_grows_back(
+    cx: &mut TestAppContext,
+) {
+    for scale in SCALES {
+        let mut rows = Rows::new(cx, turns(40), scale);
+        let last = rows.heights.borrow().len() - 1;
+        rows.heights.borrow_mut()[last] += 200.;
+        rows.state.remeasure_items(last..last + 1);
+        rows.draw();
+        rows.heights.borrow_mut()[last] -= 120.;
+        rows.state.remeasure_items(last..last + 1);
+        rows.draw();
+        // The space above a row shrinks by 24 as a view 72 shorter takes 72 of the 120 blank.
+        let row = rows.tops()[4].0;
+        let top = rows.top(row);
+        rows.state.queue_move(ListMove::KeepTop {
+            ix: row,
+            by: px(-24.),
+        });
+        rows.height = HEIGHT - 72.;
+        rows.draw();
+        assert_eq!(rows.state.report().follow, Follow::Yes, "at {scale}");
+        assert_eq!(rows.top(row), top - (24. * scale) as f64, "at {scale}");
+        let kept = rows.tops();
+        rows.height = HEIGHT;
+        rows.draw();
+        assert_eq!(rows.tops()[..kept.len()], kept[..], "at {scale}");
+    }
+}
+
+#[gpui::test]
+fn a_view_of_another_width_and_height_gives_back_what_it_took(cx: &mut TestAppContext) {
+    for scale in SCALES {
+        for shorter in [72., 260.] {
+            // The rows wrap again at the new width, to the same heights or 12 shorter.
+            for wrapped in [0., 12.] {
+                let mut rows = Rows::new(cx, turns(40), scale);
+                rows.width = WIDTH - 40.;
+                rows.height = HEIGHT - shorter;
+                for height in rows.heights.borrow_mut().iter_mut() {
+                    *height -= wrapped;
+                }
+                rows.draw();
+                assert_eq!(rows.state.report().follow, Follow::ToEnd, "at {scale}");
+                rows.height = HEIGHT;
+                rows.draw();
+                assert_eq!(
+                    rows.blank(),
+                    0.,
+                    "at {scale}, {shorter} shorter, {wrapped} shorter rows"
+                );
+                rows.assert_whole();
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_view_made_taller_at_another_width_uses_up_what_it_would_give_back(cx: &mut TestAppContext) {
+    for scale in SCALES {
+        let mut rows = Rows::new(cx, turns(40), scale);
+        rows.width = WIDTH - 40.;
+        rows.height = HEIGHT - 72.;
+        rows.draw();
+        rows.width = WIDTH;
+        rows.height = HEIGHT;
+        rows.draw();
+        assert_eq!(rows.state.report().follow, Follow::ToEnd, "at {scale}");
+        let before = rows.tops();
+        rows.height = HEIGHT + 48.;
+        rows.draw();
+        assert_eq!(rows.tops(), before, "at {scale}");
+        assert_eq!(rows.blank(), (48. * scale) as f64, "at {scale}");
     }
 }
 

@@ -181,7 +181,8 @@ pub enum Follow {
     /// As [`Follow::Yes`], from a reader who wasn't following, so what earlier shorter views
     /// took isn't given back.
     Again,
-    /// The end on the bottom edge, the blank below it closed, as after another width.
+    /// The end on the bottom edge, the blank below it closed, as after another width. What a
+    /// view that gets shorter here takes, a taller one gives back, as with [`Follow::Yes`].
     ToEnd,
 }
 
@@ -497,6 +498,7 @@ impl StateInner {
             }
         }
         let end_showed = moves.report.end_shows;
+        let start = place;
 
         // The frame's moves, in order.
         let queue = std::mem::take(&mut moves.queue);
@@ -623,36 +625,44 @@ impl StateInner {
 
         // What the frame does with the end, and with a view of another height.
         let grew = moves.height.map_or(0., |old| view - device(old));
+        let shorter = (-grew).max(0.);
         if follow == Follow::Again {
             moves.give_back = 0.;
         }
         match follow {
             Follow::Yes | Follow::Again => {
+                // A view that got shorter took the blank below the end first and then put the end
+                // below its bottom edge by the rest, measured where the frame started, before its
+                // moves. A taller view gives that much back.
+                if shorter > 0. {
+                    moves.give_back +=
+                        end_below(&mut rows, start, room, shorter, render, window, cx)
+                            .map_or(shorter, |below| below.clamp(0., shorter));
+                }
                 if grew > 0. {
                     let give = grew.min(moves.give_back);
                     let given = back(&mut rows, place, give, render, window, cx);
                     moves.give_back -= position(&rows, place, given);
                     place = given;
                 }
+                // What came takes the blank and then moves the lines up, and a blank that
+                // would fill the whole view brings the end down.
                 let below = end_below(&mut rows, place, room, room, render, window, cx);
-                match below {
-                    // What came takes the blank and then moves the lines up.
-                    Some(below) if below > 0. => {
-                        let end = end_place(&mut rows, room, render, window, cx);
-                        if grew < 0. {
-                            moves.give_back += below.min(-grew);
-                        }
-                        place = end;
-                    }
-                    // A blank that would fill the whole view brings the end down.
-                    Some(below) if -below >= room && room > 0. => {
-                        place = end_place(&mut rows, room, render, window, cx);
-                    }
-                    Some(_) => {}
-                    None => place = end_place(&mut rows, room, render, window, cx),
+                if below.is_none_or(|below| below > 0. || (-below >= room && room > 0.)) {
+                    place = end_place(&mut rows, room, render, window, cx);
                 }
             }
-            Follow::ToEnd => place = end_place(&mut rows, room, render, window, cx),
+            Follow::ToEnd => {
+                place = end_place(&mut rows, room, render, window, cx);
+                if shorter > 0. {
+                    // With the blank closed, the view of the last height would have its end on
+                    // its own bottom edge, as much further up the list as this one is shorter.
+                    let taller = back(&mut rows, place, shorter, render, window, cx);
+                    moves.give_back += position(&rows, place, taller);
+                } else {
+                    moves.give_back -= grew.min(moves.give_back);
+                }
+            }
             Follow::No => {
                 if grew > 0. {
                     moves.give_back -= grew.min(moves.give_back);
