@@ -3,12 +3,12 @@
 #
 #   script/screenshots-from-log [-C DIR] [LOG]
 #
-# Reads the run's standard output from LOG, or from standard input, and writes
-# the image of each `GPUI-SCREENSHOT <sha256> <path> <base64>` line to
-# DIR/<path>. The paths are relative to the root of the workspace the tests
-# ran in (the folder with its Cargo.lock), so DIR is the local checkout of that
-# workspace, by default the current folder. Each file is checked against its
-# SHA-256 before it replaces anything.
+# Read the test output from LOG or standard input. For each line of the form
+# `GPUI-SCREENSHOT <sha256> <path> <base64>`, write the image to DIR/<path>.
+# Paths are relative to the root of the workspace that ran the tests (the
+# directory with Cargo.lock). Set DIR to the root of your local checkout.
+# It defaults to the current directory. The script checks each file's SHA-256
+# before replacing anything.
 set -euo pipefail
 
 dir=.
@@ -35,7 +35,7 @@ while read -r _ digest path data; do
     exit 1
   fi
   mv "$target.part" "$target"
-  # A failures folder ignores itself, as the harness sets it up.
+  # Match the harness by excluding the failures directory from Git.
   case "$path" in
     */failures/*) [ -e "${target%%/failures/*}/failures/.gitignore" ] \
       || printf '*\n' > "${target%%/failures/*}/failures/.gitignore" ;;

@@ -190,9 +190,9 @@ impl WgpuContext {
         Self::shared_headless(&HEADLESS, false)
     }
 
-    /// Like [`Self::new_headless`], restricted to software (CPU) adapters such as Mesa's
-    /// lavapipe. Their output depends on the driver version rather than on the machine's GPU,
-    /// which is what screenshot tests compare against.
+    /// Creates a headless context like [`Self::new_headless`] but requires a software (CPU)
+    /// adapter such as Mesa's lavapipe. Screenshot tests then depend on the driver version
+    /// rather than the machine's GPU.
     #[cfg(all(
         not(target_family = "wasm"),
         any(test, feature = "bench-support", feature = "test-support")

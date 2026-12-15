@@ -1,9 +1,10 @@
 # mhr-gpui-platform
 
-Picks GPUI's platform backend for the target and creates the `Application`. Apps depend on it beside `mhr-gpui`.
+This crate selects the GPUI backend for the target platform and creates the `Application`. Add it to your app alongside `mhr-gpui`.
 
-It's part of [mhr-gpui](https://crates.io/crates/mhr-gpui), Mesa Hills Research's fork of
-[GPUI](https://www.gpui.rs), the GPU-accelerated UI framework of the [Zed](https://zed.dev) editor.
+[GPUI](https://www.gpui.rs) is the GPU-accelerated UI framework behind the [Zed](https://zed.dev)
+editor. Mesa Hills Research publishes this crate as part of its GPUI fork
+[mhr-gpui](https://crates.io/crates/mhr-gpui).
 
 ```toml
 [dependencies]
@@ -19,7 +20,7 @@ fn main() {
 }
 ```
 
-macOS needs `font-kit` to draw text, and Linux needs `wayland`, `x11` or both. Windows and the
+macOS needs `font-kit` to draw text, and Linux needs `wayland`, `x11`, or both. Windows and the
 web need no features. [mhr-gpui's README](https://crates.io/crates/mhr-gpui) has more.
 
-The source is in [mesa-hills-research/gpui](https://github.com/mesa-hills-research/gpui). Apache-2.0, like Zed's gpui.
+The source is in [mesa-hills-research/gpui](https://github.com/mesa-hills-research/gpui). The crate uses the same Apache-2.0 license as Zed's GPUI.

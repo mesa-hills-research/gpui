@@ -1,5 +1,5 @@
-//! The cost of a long plain paragraph, laid out and painted, when it stays the same and when it
-//! grows or changes by a word. Run it in a release build, which prints the times:
+//! Measures the time to lay out and paint a long plain paragraph. The paragraph stays the same,
+//! grows by a word, or changes by a word. Run a release build to print the times:
 //!
 //! ```sh
 //! cargo test -p mhr-gpui-screenshot --release --test long_line_measure -- --ignored --nocapture

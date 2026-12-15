@@ -41,7 +41,7 @@ pub(crate) use wrapper::*;
 
 pub use platform::WindowsPlatform;
 
-/// A text system on DirectWrite that needs no GPU, for tests of how text is laid out.
+/// A DirectWrite text system for testing text layout without a GPU.
 #[cfg(feature = "test-support")]
 pub fn text_system() -> anyhow::Result<std::sync::Arc<dyn gpui::PlatformTextSystem>> {
     Ok(std::sync::Arc::new(DirectWriteTextSystem::new(None)?))

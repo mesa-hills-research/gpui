@@ -4,15 +4,15 @@
 #
 #   script/verify-upstream.sh [-C DIR] [VERSION]
 #
-# DIR is the tree to check, by default the one this script is in. Point it at
-# a worktree of the `upstream` branch to check an import from main's copy of
-# the script. VERSION defaults to the version the workspace pins gpui-pre to.
-# On an "as released" commit every crate should match. On main, a crate the
-# fork has changed shows up as different, which is the list of crates to
-# review.
+# DIR defaults to the checkout containing this script. To check an import
+# from main, set DIR to a worktree of the upstream branch. VERSION defaults
+# to the gpui-pre version pinned by the workspace.
 #
-# Packaging only resolves dependencies and writes archives, so this compiles
-# nothing. It needs git, cargo, curl, jq and sha256sum.
+# On an "as released" commit every crate should match. On main, use the list
+# of differences to review which crates the fork changed.
+#
+# Packaging resolves dependencies and writes archives without compiling.
+# The script needs git, cargo, curl, jq, and sha256sum.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -34,8 +34,8 @@ mapfile -t crates < <(cargo metadata --no-deps --format-version 1 \
   | sort)
 [ ${#crates[@]} -gt 0 ] || { echo "verify-upstream: no gpui-pre crates at $version in this workspace" >&2; exit 2; }
 
-# Package a copy outside git: inside a repository cargo adds a
-# .cargo_vcs_info.json that the published crates don't have.
+# Package a copy outside Git. Inside a repository Cargo adds a
+# .cargo_vcs_info.json file that the published crates don't have.
 mkdir "$work/tree"
 git ls-files -co --exclude-standard -z | tar --null -T - -cf - | tar -C "$work/tree" -xf -
 args=()
@@ -43,7 +43,7 @@ for crate in "${crates[@]}"; do args+=(-p "$crate"); done
 echo "Packaging ${#crates[@]} crates at $version"
 (cd "$work/tree" && cargo package --no-verify --allow-dirty --quiet --target-dir "$work/target" "${args[@]}")
 
-# The sparse index path of a crate name, e.g. gpui-pre -> gp/ui/gpui-pre.
+# Returns the sparse index path for a crate name (gp/ui/gpui-pre for gpui-pre).
 index_path() {
   local name=$1
   case ${#name} in

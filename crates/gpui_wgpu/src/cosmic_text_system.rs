@@ -58,8 +58,7 @@ struct CosmicTextSystemState {
     /// Caches the `FontId`s associated with a specific family to avoid iterating the font database
     /// for every font face in a family.
     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
-    /// The instances of variable faces at weights other than their own, by the face's `FontId`
-    /// and the weight.
+    /// Instances of variable fonts at nondefault weights keyed by `FontId` and weight.
     variable_instance_ids: HashMap<(FontId, u16), FontId>,
     system_font_fallback: String,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
@@ -72,10 +71,10 @@ struct LoadedFont {
     /// resolved at load time so `layout_line` shares one chain across faces.
     /// `Arc` keeps clone cheap on the per-run hot path.
     user_fallback_chain: Arc<[(FontId, SharedString)]>,
-    /// The weight the font is shaped and drawn at: the face's own weight for a static face, a
-    /// point on the `wght` axis for a variable one.
+    /// The weight used to shape and draw the font. A static face uses its own weight. A variable
+    /// face uses a point on the `wght` axis.
     weight: Weight,
-    /// The range of the `wght` axis, for a variable face.
+    /// The range of the `wght` axis for a variable face.
     wght_axis: Option<(f32, f32)>,
     /// `weight` as swash's normalized variation coordinates, empty for a static face.
     coords: Vec<swash::NormalizedCoord>,
@@ -154,8 +153,8 @@ impl FontMatchProperties {
 }
 
 impl CosmicTextSystem {
-    /// Returns the weight the font is drawn at and the selected face's style, which may differ
-    /// from the request.
+    /// Returns the weight used for drawing and the style of the selected face. The style may
+    /// differ from the request.
     pub fn font_weight_and_style(
         &self,
         font_id: FontId,
@@ -519,9 +518,9 @@ impl CosmicTextSystemState {
         Ok(loaded_font_ids)
     }
 
-    /// The font for the face `face_id` at `weight`. A variable face has a `FontId` for each
-    /// weight on its `wght` axis, so that shaping, rasterizing and the glyph cache all see the
-    /// weight. Other faces are returned as they are.
+    /// Returns the font for `face_id` at `weight`. A variable face has a separate `FontId` for
+    /// each weight on its `wght` axis so shaping, rasterization, and the glyph cache distinguish
+    /// the weights. Other faces are returned unchanged.
     fn variable_instance(&mut self, face_id: FontId, weight: Weight) -> Result<FontId> {
         let face = self.loaded_font(face_id);
         let Some(axis) = face.wght_axis else {

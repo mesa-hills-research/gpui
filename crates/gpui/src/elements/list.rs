@@ -19,20 +19,21 @@ use refineable::Refineable as _;
 use std::{cell::RefCell, cmp::Ordering, ops::Range, rc::Rc};
 use sum_tree::{Bias, Dimensions, SumTree};
 
-/// How far the scrollbar's thumb may lead or trail the list, as a share of
-/// the list's distance to its nearer end. Beyond this, the thumb is pulled
-/// back by [`THUMB_PULL`] of the excess over a viewport's height of
-/// scrolling.
+/// How far the scrollbar thumb may lead or trail the list before correction.
+/// The limit is a fraction of the distance to the nearer end of the list.
+/// Scrolling one viewport height corrects a fraction ([`THUMB_PULL`]) of the
+/// excess.
 const THUMB_LEAD: f32 = 0.5;
 
-/// The share of the thumb's excess lead or trail that a viewport's height of
-/// scrolling pulls back.
+/// The fraction of the thumb's excess lead or lag to correct per viewport
+/// height scrolled.
 const THUMB_PULL: f32 = 0.5;
 
-/// How much the thumb's speed, in track per pixel of the list, may change
-/// over a viewport's height of scrolling, as a share of itself. Rows
-/// measured taller or shorter than estimated change the distance the thumb
-/// has left, and this spreads the change of speed over the following steps.
+/// The maximum relative change in thumb speed per viewport height scrolled.
+/// Speed is the fraction of the track the thumb travels per pixel scrolled.
+/// When measured row heights differ from estimates, the thumb has more or
+/// less distance left to travel. This limit spreads the change in speed over
+/// subsequent steps.
 const THUMB_SPEED_CHANGE: f32 = 0.5;
 
 type RenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static;
@@ -75,21 +76,21 @@ impl List {
         self
     }
 
-    /// Estimate the height of the items the list hasn't measured at its
-    /// width with `estimate`, which gets an item's index and a width.
+    /// Sets a callback to estimate the heights of items the list hasn't
+    /// measured at its current width. The list passes the item index and
+    /// width to `estimate`.
     ///
-    /// The list's scrollbar counts these estimates for the items it hasn't
-    /// drawn, so the closer they are, the more evenly the thumb moves and
-    /// the less its size changes as the reader scrolls onto new items. An
-    /// estimate should be cheap, made from what's known about the item
-    /// without laying it out, such as its lines of text times their height.
+    /// The scrollbar uses these estimates for items the list hasn't drawn.
+    /// More accurate estimates help the thumb move evenly and keep its size
+    /// as new items come into view. Use a cheap calculation that doesn't
+    /// require layout. For example, multiply the number of lines of text by
+    /// the line height.
     ///
-    /// The list asks for estimates of new items, of every item after
-    /// [`ListState::remeasure`], and when its width changes. An item it
-    /// measured at the old width then counts its height scaled by its
-    /// estimate at the new width over its estimate at the old one, so an
-    /// estimate that's off by a share for an item is corrected by its
-    /// measured height.
+    /// The list requests estimates for new items and for all items after
+    /// [`ListState::remeasure`] or a width change. When the width changes,
+    /// the list scales each measured height by the ratio of the new estimate
+    /// to the old one. This cancels out any consistent proportional error in
+    /// the estimates for that item.
     pub fn estimate_item_heights(
         mut self,
         estimate: impl FnMut(usize, Pixels, &mut Window, &mut App) -> Pixels + 'static,
@@ -98,11 +99,14 @@ impl List {
         self
     }
 
-    /// Decides with `decide` what each frame of a list laid out by queued moves
-    /// ([`ListState::with_queued_moves`]) does with its end, from what the frame's moves did.
-    /// Without it the lines stay where the moves put them. It runs in the list's layout with
-    /// the list's state borrowed, as the function that renders a row does, so it decides from
-    /// the frame and the app's own state, and a call on the list's `ListState` from it panics.
+    /// Sets a callback to decide whether to follow the end of the list after
+    /// each frame's queued moves ([`ListState::with_queued_moves`]). Without
+    /// a callback, the lines stay where the moves put them.
+    ///
+    /// Use the effects of the moves reported in the frame and the app's own
+    /// state to make the decision. Like the row renderer, `decide` runs
+    /// during layout while the list state is borrowed. Calling a method on
+    /// the list's `ListState` from `decide` panics.
     pub fn follow_end(
         mut self,
         decide: impl FnMut(&ListFrame<'_>, &mut Window, &mut App) -> Follow + 'static,
@@ -135,37 +139,37 @@ struct StateInner {
     scrollbar_drag: Option<ScrollbarDrag>,
     scrollbar_anchor: Option<ScrollbarAnchor>,
     measuring_behavior: ListMeasuringBehavior,
-    /// Whether every item's estimated height is out of date, after
-    /// [`ListState::remeasure`].
+    /// Whether [`ListState::remeasure`] has invalidated all height
+    /// estimates.
     reestimate: bool,
-    /// Whether the list element that drew the list last estimates item
-    /// heights, so that items that change get a new estimate rather than
-    /// keep their old height.
+    /// Whether the last element to draw the list estimates item heights. If
+    /// so, changed items get new estimates instead of keeping their old
+    /// heights.
     estimates: bool,
     pending_scroll: Option<PendingScroll>,
     follow_state: FollowState,
-    /// The moves of a list laid out by queued moves, and what they did.
+    /// Queued moves and their effects.
     moves: Option<moves::Moves>,
 }
 
-/// Where the scrollbar's thumb was last shown. It holds the list's scroll
-/// top then, the thumb's place along its track (0 at the start, 1 at the
-/// end), and the height the scrollbar counts for each item of unknown
-/// height.
+/// The scrollbar state when the thumb was last shown. It records the list's
+/// scroll position, the thumb's position along its track (0 at the start, 1
+/// at the end), and the estimated height of each item of unknown height.
 ///
-/// The thumb moves from here as the list scrolls, in proportion to the
-/// distance left to the end it moves toward. Measuring items that were
-/// estimated changes the list's estimated height without moving the
-/// thumb, and the thumb still reaches each end together with the list.
-/// The estimate moves toward the mean height of the items measured as the
-/// list scrolls, so the thumb's size changes gradually too.
+/// From here the thumb travels the same fraction of the remaining distance
+/// as the list. Measuring items can change the list's estimated height
+/// without moving the thumb. The thumb and list still reach either end
+/// together.
+///
+/// As the list scrolls, the estimate approaches the mean height of measured
+/// items. This lets the thumb change size gradually.
 #[derive(Clone, Copy, Debug)]
 struct ScrollbarAnchor {
     top: ListOffset,
     fraction: f32,
     estimate: Pixels,
-    /// The thumb's speed as it last moved, in track per pixel of the list,
-    /// and the way it moved (1 down the list, -1 up). Zero before it moves.
+    /// The thumb's last speed in fractions of the track per pixel scrolled
+    /// and its direction (1 down, -1 up). Both start at zero.
     speed: f32,
     direction: i8,
 }
@@ -182,9 +186,9 @@ impl ScrollbarAnchor {
     }
 }
 
-/// The scroll range a drag of the scrollbar's thumb started with, and the
-/// thumb's place and offset that the pointer set last. They hold still
-/// until the drag ends.
+/// The scroll range at the start of a drag and the thumb position and offset
+/// the pointer last set. Only the pointer can move the thumb until the drag
+/// ends.
 #[derive(Clone, Copy, Debug)]
 struct ScrollbarDrag {
     max_offset: Pixels,
@@ -362,9 +366,9 @@ pub struct ListPrepaintState {
 enum ListItem {
     Unmeasured {
         size_hint: Option<Size<Pixels>>,
-        /// Whether the hint is the height the item had before it changed, and
-        /// the list has to estimate it again, as a list given estimates does
-        /// in its next frame.
+        /// Whether the hint still uses the item's height from before it
+        /// changed. If the list uses estimates, it requests a new one next
+        /// frame.
         stale: bool,
         focus_handle: Option<FocusHandle>,
     },
@@ -420,15 +424,15 @@ struct ListItemSummary {
     unrendered_count: usize,
     height: Pixels,
     has_focus_handles: bool,
-    /// Items neither measured nor given a size hint, which count no height.
+    /// Number of unmeasured items without a size hint. They add nothing to
+    /// `height`.
     unknown_count: usize,
     /// Items whose size hint is the height they had before they changed.
     stale_count: usize,
 }
 
 impl ListItemSummary {
-    /// The height an item of unknown height is estimated at, which is the
-    /// mean height of the items whose height is known.
+    /// Returns the mean of the known heights as an estimate for the rest.
     fn estimated_item_height(&self) -> Pixels {
         let known = self.count - self.unknown_count;
         if known == 0 {
@@ -438,8 +442,7 @@ impl ListItemSummary {
         }
     }
 
-    /// The height of these items, each of unknown height counting
-    /// `estimate`.
+    /// Returns the total height using `estimate` for each unknown height.
     fn estimated_height(&self, estimate: Pixels) -> Pixels {
         self.height + estimate * self.unknown_count as f32
     }
@@ -571,9 +574,9 @@ impl ListState {
     /// height may be different (e.g., streaming text, tool results
     /// loading), but the item itself still exists at the same index.
     ///
-    /// Until the items are drawn again they count their old heights. A list
-    /// given [`List::estimate_item_heights`] counts new estimates from its
-    /// next frame on.
+    /// The list uses the old heights until it draws the items again. With
+    /// [`List::estimate_item_heights`], it uses new estimates starting next
+    /// frame.
     pub fn remeasure_items(&self, range: Range<usize>) {
         self.remeasure_items_with_scroll_anchor(range, ScrollAnchor::Absolute);
     }
@@ -620,9 +623,9 @@ impl ListState {
         }
 
         // Rebuild the tree, replacing items in the range with
-        // Unmeasured copies that keep their focus handles. Items that changed
-        // in a list given estimates get a new estimate in the next frame, and
-        // count the height they had until then.
+        // Keep the focus handles on the unmeasured copies. If the list uses
+        // estimates, changed items keep their old heights until the list
+        // requests new estimates next frame.
         let estimate_again = state.estimates && matches!(scroll_anchor, ScrollAnchor::Absolute);
         let new_items = {
             let mut cursor = state.items.cursor::<Count>(());
@@ -673,9 +676,10 @@ impl ListState {
     /// Inform the list state that the items in `old_range` have been replaced
     /// by `count` new items that must be recalculated.
     ///
-    /// Items replaced one for one keep their old heights as estimates until
-    /// they're drawn again. A list given [`List::estimate_item_heights`]
-    /// counts new estimates from its next frame on.
+    /// For one-to-one replacements, the list uses the old heights as
+    /// estimates until it draws the new items. With
+    /// [`List::estimate_item_heights`], it uses new estimates starting next
+    /// frame.
     pub fn splice(&self, old_range: Range<usize>, count: usize) {
         self.splice_focusable(old_range, (0..count).map(|_| None))
     }
@@ -685,10 +689,10 @@ impl ListState {
     /// to be supplied to properly integrate with items in the list that can be focused. If a focused item
     /// is scrolled out of view, the list will continue to render it to allow keyboard interaction.
     ///
-    /// Items replaced one for one keep their old heights as estimates until
-    /// they're drawn again, so the scrollbar keeps its size. The scrollbar's
-    /// thumb moves by as much as the change moved the list's scroll top
-    /// along the list.
+    /// For one-to-one replacements, the list uses the old heights as
+    /// estimates until it draws the new items. This keeps the scrollbar the
+    /// same size. The thumb moves by the change in the list's scroll
+    /// position.
     pub fn splice_focusable(
         &self,
         old_range: Range<usize>,
@@ -750,8 +754,8 @@ impl ListState {
         };
         if let Some(moves) = state.moves.as_mut() {
             moves.splice(&old_range, spliced_count);
-            // The top row replaced keeps the place inside it, which the layout holds to the new
-            // row's height.
+            // When replacing the top row, keep the offset within it. Layout
+            // clamps the offset to the new row's height.
             if let Some(top) = state.logical_scroll_top.as_mut()
                 && old_range.contains(&top.item_ix)
             {
@@ -987,10 +991,9 @@ impl ListState {
 
     /// Call this method when the user starts dragging the scrollbar.
     ///
-    /// Until the drag ends, the scrollbar is given the scroll range it had
-    /// when the drag started, and the offset the drag set last, so the thumb
-    /// keeps its size and stays under the pointer while the rows it brings
-    /// into view are measured.
+    /// During a drag, the scrollbar uses the initial scroll range and the
+    /// last offset set by the drag. The thumb keeps its size and stays under
+    /// the pointer even as the list measures newly visible rows.
     pub fn scrollbar_drag_started(&self) {
         let state = &mut *self.0.borrow_mut();
         state.scrollbar_drag = None;
@@ -1019,24 +1022,23 @@ impl ListState {
         self.0.borrow().scrollbar_drag.is_some()
     }
 
-    /// Set the offset from the scrollbar.
+    /// Sets the scroll offset from the scrollbar.
     ///
-    /// While the thumb is dragged, the offset places the thumb, and the list
-    /// scrolls to the matching place. Otherwise the list scrolls by the
-    /// distance from the offset last reported to this one, as the wheel or a
-    /// click on the track asks. An offset at either end of the range scrolls
-    /// to that end of the list.
+    /// During a drag, the offset sets the thumb position and the list
+    /// scrolls to match. For a wheel event or a click on the track, the list
+    /// scrolls by the difference between the new offset and the last one
+    /// reported. An offset at either end of the range scrolls to that end of
+    /// the list.
     pub fn set_offset_from_scrollbar(&self, point: Point<Pixels>) {
         self.0.borrow_mut().set_offset_from_scrollbar(point);
     }
 
-    /// Returns the maximum scroll offset for the scrollbar, which is the
-    /// height of the items and the padding less the viewport's height.
+    /// Returns the maximum scroll offset for the scrollbar. This is the
+    /// total height of the items plus padding minus the viewport height.
     ///
-    /// Items not measured yet count with a size hint if they have one, and
-    /// otherwise with the mean height of the items whose height is known.
-    /// This value remains constant while dragging to prevent the scrollbar
-    /// from moving away unexpectedly.
+    /// For each unmeasured item the list uses its size hint if available.
+    /// Otherwise it uses the mean of the known heights. The maximum offset
+    /// stays fixed during a drag to keep the thumb under the pointer.
     pub fn max_offset_for_scrollbar(&self) -> Point<Pixels> {
         let (_, max_offset, _) = self.0.borrow_mut().scrollbar_position();
         point(Pixels::ZERO, max_offset)
@@ -1045,11 +1047,11 @@ impl ListState {
     /// Returns the current scroll offset adjusted for the scrollbar.
     ///
     /// The returned offset has a negative `y` component representing
-    /// how far the content has scrolled. It is zero at the start of the list
-    /// and the negated [`Self::max_offset_for_scrollbar`] at its end. In
-    /// between, it moves with the list in proportion to the distance left to
-    /// the end the list scrolls toward, so it doesn't jump when the rows
-    /// brought into view turn out taller or shorter than estimated.
+    /// how far the content has scrolled. It ranges from zero at the start of
+    /// the list to the negated [`Self::max_offset_for_scrollbar`] at the
+    /// end. In between, the offset covers the same fraction of the remaining
+    /// distance as the list in the direction of travel. It doesn't jump when
+    /// newly visible rows turn out taller or shorter than estimated.
     pub fn scroll_px_offset_for_scrollbar(&self) -> Point<Pixels> {
         let (_, _, offset) = self.0.borrow_mut().scrollbar_position();
         point(Pixels::ZERO, -offset)
@@ -1135,7 +1137,8 @@ impl StateInner {
         };
     }
 
-    /// The height the scrollbar counts for each item of unknown height.
+    /// Returns the height the scrollbar uses for each item of unknown
+    /// height.
     fn scrollbar_estimate(&self) -> Pixels {
         match self.scrollbar_anchor {
             Some(anchor) => anchor.estimate,
@@ -1143,8 +1146,8 @@ impl StateInner {
         }
     }
 
-    /// The scroll range by the estimated heights, which is the height of the
-    /// items and the padding less the viewport's height.
+    /// Returns the estimated scroll range. This is the estimated total item
+    /// height plus padding minus the viewport height.
     fn estimated_max_offset(&self) -> Pixels {
         let bounds = self.last_layout_bounds.unwrap_or_default();
         let padding = self.last_padding.unwrap_or_default();
@@ -1153,23 +1156,24 @@ impl StateInner {
             .summary()
             .estimated_height(self.scrollbar_estimate());
         let max_offset = (height + padding.top + padding.bottom - bounds.size.height).max(px(0.));
-        // Laid out by queued moves, the range ends at the end or at the view's bottom edge,
-        // whichever is lower, so blank below the end keeps the thumb at the bottom.
+        // With queued moves, extend the range to the bottom of the view if
+        // it's below the end of the list. A gap below the end then keeps the
+        // thumb at the bottom.
         match self.moves {
             Some(_) => max_offset.max(self.estimated_offset(self.logical_scroll_top())),
             None => max_offset,
         }
     }
 
-    /// How far down the list `top` is, by the estimated heights.
+    /// Returns the estimated distance from the start of the list to `top`.
     fn estimated_offset(&self, top: ListOffset) -> Pixels {
         let mut cursor = self.items.cursor::<ListItemSummary>(());
         let above: ListItemSummary = cursor.summary(&Count(top.item_ix), Bias::Right);
         above.estimated_height(self.scrollbar_estimate()) + top.offset_in_item
     }
 
-    /// How far down the list the scroll top is, by the estimated heights,
-    /// within the scroll range `max_offset`.
+    /// Returns the estimated scroll offset within the range ending at
+    /// `max_offset`.
     fn estimated_scroll_offset(&self, max_offset: Pixels) -> Pixels {
         if self.logical_scroll_top.is_none() && self.alignment == ListAlignment::Bottom {
             return max_offset;
@@ -1178,7 +1182,7 @@ impl StateInner {
             .clamp(px(0.), max_offset)
     }
 
-    /// The scroll top `offset` down the list, by the estimated heights.
+    /// Returns the scroll position at `offset` using estimated heights.
     fn estimated_list_offset(&self, offset: Pixels) -> ListOffset {
         let estimate = self.scrollbar_estimate();
         let target = EstimatedHeight {
@@ -1194,24 +1198,24 @@ impl StateInner {
         }
     }
 
-    /// The thumb's place along its track, the scroll range, and the offset
-    /// the scrollbar shows, brought up to where the list is now. While the
-    /// thumb is dragged, these are what the drag set.
+    /// Returns the thumb position along its track, the scroll range, and the
+    /// displayed offset. These reflect the list's current position unless a
+    /// drag is in progress. During a drag, use the values set by the drag.
     fn scrollbar_position(&mut self) -> (f32, Pixels, Pixels) {
         if let Some(drag) = self.scrollbar_drag {
             return (drag.fraction, drag.max_offset, drag.offset);
         }
-        // A list given estimates counts its new items at the mean height until
-        // its next frame estimates them. A thumb placed by that range would
-        // jump when the range changes, so the position is worked out for the
-        // reader but not kept.
+        // Until the next frame supplies estimates for new items, the list
+        // uses the mean height. Return the position for this temporary range
+        // without saving it. Otherwise the thumb would jump when the range
+        // changes.
         let kept =
             (self.estimates && self.has_items_to_estimate()).then_some(self.scrollbar_anchor);
         let mean = self.items.summary().estimated_item_height();
         let viewport = self.last_layout_bounds.unwrap_or_default().size.height;
-        // The thumb follows the list's move since it was last shown, by the
-        // estimate it was shown with. The estimate catches up with the mean
-        // over a viewport's height of scrolling.
+        // Use the previous estimate to move the thumb by the distance the
+        // list has scrolled since the thumb was last shown. The estimate
+        // catches up with the mean over one viewport height of scrolling.
         let followed = self.scrollbar_anchor.map(|anchor| {
             let max_offset = self.estimated_max_offset();
             let from = self.estimated_offset(anchor.top).clamp(px(0.), max_offset);
@@ -1261,8 +1265,8 @@ impl StateInner {
             max_offset,
             followed.map_or(1., |(.., pull)| pull),
         );
-        // On the list's own place, the scrollbar gets the list's offset
-        // exactly.
+        // When the thumb and list positions agree, use the exact list
+        // offset.
         let shown = if (max_offset * (fraction - line)).abs() < px(0.01) {
             fraction = line;
             offset
@@ -1284,8 +1288,8 @@ impl StateInner {
         (fraction, max_offset, shown)
     }
 
-    /// Before the items change, brings the thumb up to date and returns how
-    /// far along the scroll range the list is, if the scrollbar has shown.
+    /// Updates the thumb before the items change. If the scrollbar has
+    /// appeared, returns the list's position in the scroll range.
     fn scrollbar_before_change(&mut self) -> Option<f32> {
         if self.scrollbar_anchor.is_none() || self.scrollbar_drag.is_some() {
             return None;
@@ -1298,9 +1302,9 @@ impl StateInner {
         ))
     }
 
-    /// After the items change, moves the thumb by as much as the change
-    /// moved the list along its scroll range (`line_before` is from
-    /// [`Self::scrollbar_before_change`]).
+    /// Moves the thumb by the change in scroll position after the items
+    /// change. Pass the result of [`Self::scrollbar_before_change`] as
+    /// `line_before`.
     fn scrollbar_after_change(&mut self, line_before: Option<f32>) {
         let Some(line_before) = line_before else {
             return;
@@ -1309,9 +1313,9 @@ impl StateInner {
         let offset = self.estimated_scroll_offset(max_offset);
         let line = scroll_fraction(offset, max_offset);
         let top = self.logical_scroll_top();
-        // New items count the mean height until the list estimates them. If
-        // the list's place is beyond the range they leave, the range is the
-        // one that is wrong, and the thumb stays.
+        // New items use the mean height until the list estimates them. If
+        // the current position falls outside that temporary range, keep the
+        // thumb in place.
         let beyond = self.estimates
             && self.has_items_to_estimate()
             && self.estimated_offset(top) > max_offset;
@@ -1465,18 +1469,17 @@ impl StateInner {
         self.items = SumTree::from_iter(measured_items, ());
     }
 
-    /// Whether some items wait for an estimate of their height: new ones,
-    /// which have no height yet, and ones that changed, which count the
-    /// height they had.
+    /// Returns whether any items need height estimates. New items have no
+    /// height yet and changed items still use their previous heights.
     fn has_items_to_estimate(&self) -> bool {
         let summary = self.items.summary();
         summary.unknown_count > 0 || summary.stale_count > 0
     }
 
-    /// Gives the items the list hasn't measured at `width` an estimated
-    /// height. That's every item when the width changed from `old_width`
-    /// or after a remeasure, and otherwise the items with no height yet and
-    /// those that changed.
+    /// Estimates heights for items the list hasn't measured at `width`. If
+    /// the width changed from `old_width` or the list needs a full
+    /// remeasurement, estimate every item. Otherwise estimate only changed
+    /// items and those without a height.
     fn estimate_item_heights(
         &mut self,
         width: Pixels,
@@ -1499,8 +1502,8 @@ impl StateInner {
                             size: *size,
                             focus_handle,
                         },
-                        // Measured at the old width, it counts its height
-                        // scaled by its estimates.
+                        // Scale the height measured at the old width by the
+                        // ratio of the new estimate to the old one.
                         (ListItem::Measured { size, .. }, Some(old_width)) => {
                             let before = estimate(ix, old_width, window, cx);
                             let after = estimate(ix, width, window, cx);
@@ -1911,10 +1914,10 @@ impl StateInner {
             return;
         }
 
-        // How far down the list goes, or `None` for its end.
+        // The target scroll offset, or `None` for the end of the list.
         let (target, max_offset) = if let Some(drag) = self.scrollbar_drag {
-            // The thumb goes where the pointer puts it, on the scale the drag
-            // started with, and the list to the matching place on its own.
+            // Position the thumb under the pointer using the initial scroll
+            // range. Map that position to the list's current range.
             let offset = (-point.y).clamp(px(0.), drag.max_offset);
             let fraction = scroll_fraction(offset, drag.max_offset);
             self.scrollbar_drag = Some(ScrollbarDrag {
@@ -1938,8 +1941,8 @@ impl StateInner {
             };
             (target, max_offset)
         } else {
-            // For the wheel or a click on the track, the list scrolls by the
-            // distance between the offset shown and the one asked for.
+            // For a wheel event or track click, scroll by the difference
+            // between the requested and displayed offsets.
             let (_, shown_max, shown) = self.scrollbar_position();
             let max_offset = self.estimated_max_offset();
             let asked = (-point.y).clamp(px(0.), shown_max);
@@ -1954,9 +1957,9 @@ impl StateInner {
             (target, max_offset)
         };
 
-        // Laid out by queued moves, the thumb's place is a move, which the layout applies over
-        // the rows it measures there. A thumb at the end of its track with blank below the end
-        // leaves the lines where they are.
+        // With queued moves, layout applies the thumb position to the rows
+        // it measures there. If there's a gap below the end and the thumb is
+        // at the end of its track, leave the lines in place.
         if self.moves.is_some() {
             let to = match target {
                 Some(offset) if offset < max_offset || max_offset <= px(0.) => {
@@ -1996,8 +1999,8 @@ impl StateInner {
                 }
             }
             _ => {
-                // The end of the list, laid out from its last item up. A list
-                // that follows its tail follows it again.
+                // Lay out the list from the last item up. Resume following
+                // the tail if the list uses that mode.
                 if let FollowState::Tail { .. } = self.follow_state {
                     self.follow_state = FollowState::Tail { is_following: true };
                 }
@@ -2017,7 +2020,7 @@ impl StateInner {
     }
 }
 
-/// How far along the scroll range `max_offset` the offset `offset` is.
+/// Returns `offset` as a fraction of the scroll range `max_offset`.
 fn scroll_fraction(offset: Pixels, max_offset: Pixels) -> f32 {
     if max_offset > px(0.) {
         (offset / max_offset).clamp(0., 1.)
@@ -2026,11 +2029,11 @@ fn scroll_fraction(offset: Pixels, max_offset: Pixels) -> f32 {
     }
 }
 
-/// Moves the thumb from `fraction`, where the list was `from` down its scroll
-/// range `max_offset`, to where the list is now, `to` down. The thumb covers
-/// its distance to the end it moves toward in proportion to the list's, so
-/// both reach that end together, and the gap between the thumb and the list
-/// narrows as the list scrolls.
+/// Returns the new thumb position after the list scrolls from `from` to `to`
+/// in the range ending at `max_offset`. Starting at `fraction`, the thumb
+/// travels the same fraction of the remaining distance as the list. The gap
+/// between their relative positions narrows as they scroll and they reach
+/// the end together.
 fn follow(fraction: f32, from: Pixels, to: Pixels, max_offset: Pixels) -> f32 {
     if to > from {
         fraction + (1. - fraction) * ((to - from) / (max_offset - from))
@@ -2041,9 +2044,9 @@ fn follow(fraction: f32, from: Pixels, to: Pixels, max_offset: Pixels) -> f32 {
     }
 }
 
-/// The inverse of [`follow`]. Returns how far down the scroll range
-/// `max_offset` the list goes for the thumb to move from `fraction`, with the
-/// list `from` down, to `to_fraction`.
+/// Inverts [`follow`]. Returns the list offset when the thumb moves from
+/// `fraction` to `to_fraction`. The list starts at `from` in the range
+/// ending at `max_offset`.
 fn unfollow(fraction: f32, from: Pixels, to_fraction: f32, max_offset: Pixels) -> Pixels {
     if to_fraction > fraction {
         from + (max_offset - from) * ((to_fraction - fraction) / (1. - fraction))
@@ -2054,10 +2057,10 @@ fn unfollow(fraction: f32, from: Pixels, to_fraction: f32, max_offset: Pixels) -
     }
 }
 
-/// Keeps the thumb's place `fraction` close to the list's, `offset` down its
-/// scroll range `max_offset`. The thumb is at either end when the list is.
-/// Otherwise, beyond [`THUMB_LEAD`] of the list's distance to its nearer
-/// end, it's pulled back toward that bound by `pull` of the excess.
+/// Keeps the thumb position `fraction` close to the list's relative position
+/// (`offset` divided by `max_offset`). At either end, the positions match.
+/// Elsewhere the allowed gap is [`THUMB_LEAD`] times the list's distance to
+/// the nearer end. Correct a fraction (`pull`) of any excess.
 fn bound_thumb(fraction: f32, offset: Pixels, max_offset: Pixels, pull: f32) -> f32 {
     if max_offset <= px(0.) || offset <= px(0.) {
         return 0.;
@@ -2068,8 +2071,8 @@ fn bound_thumb(fraction: f32, offset: Pixels, max_offset: Pixels, pull: f32) -> 
     let line = offset / max_offset;
     let room = line.min(1. - line) * THUMB_LEAD;
     let bound = fraction.clamp(line - room, line + room);
-    // A thumb that has more speed than the list has distance left would
-    // pass the end of its track.
+    // Clamp to the track in case the thumb moves fast enough to overshoot
+    // the end.
     (bound + (fraction - bound) * (1. - pull.clamp(0., 1.))).clamp(0., 1.)
 }
 
@@ -2195,15 +2198,15 @@ impl Element for List {
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
-        // If the width of the list has changed, invalidate all cached item
-        // heights. They stay as estimates until the items are measured again,
-        // or give way to the estimates the list was given.
+        // Invalidate cached heights when the width changes. Keep them as
+        // estimates until the list measures the items again or gets new
+        // estimates.
         let old_width = state
             .last_layout_bounds
             .map(|last_bounds| last_bounds.size.width)
             .filter(|width| *width != bounds.size.width);
-        // Laid out by queued moves, the place inside the top row is kept by its share of the
-        // row, which wraps again at another width.
+        // With queued moves, keep the same relative position within the top
+        // row as it wraps to the new width.
         if state.moves.is_some() && old_width.is_some() {
             let top = state.logical_scroll_top();
             let mut cursor = state.items.cursor::<Count>(());
@@ -2294,8 +2297,8 @@ impl Element for List {
         let hitbox_id = prepaint.hitbox.id;
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                // From where the list is now, which is not where it was when
-                // it painted if something else scrolled it since.
+                // Start at the current position. The list may have scrolled
+                // since the last paint.
                 if list_state.has_queued_moves() {
                     let at = cx.background_executor().now();
                     list_state.queue_move(ListMove::scroll_wheel(event, window.line_height(), at));
@@ -3694,13 +3697,13 @@ mod test {
         );
     }
 
-    /// The height of item `ix` in the lists of mixed heights, from 20px to
-    /// 578px in no particular order.
+    /// Returns the height of item `ix` in the mixed list. Heights range from
+    /// 20px to 578px in no particular order.
     fn mixed_height(ix: usize) -> f32 {
         20. + ((ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 59) as f32 * 18.
     }
 
-    /// How far down the list `offset` is, by the items' real heights.
+    /// Returns the distance to `offset` using actual item heights.
     fn mixed_offset(offset: gpui::ListOffset) -> f32 {
         (0..offset.item_ix).map(mixed_height).sum::<f32>() + offset.offset_in_item.0
     }
@@ -3717,8 +3720,8 @@ mod test {
         }
     }
 
-    /// How far along its track the scrollbar's thumb is, and the content
-    /// height its size comes from.
+    /// The thumb's position along its track and the content height used to
+    /// size it.
     #[derive(Clone, Copy, Debug)]
     struct Thumb {
         fraction: f32,
@@ -3734,10 +3737,10 @@ mod test {
         }
     }
 
-    /// How the thumb moved from frame to frame while the list scrolled one
-    /// way, on a track of `track` px with a thumb of at least 48px. Steps are
-    /// in px, and `resize` is the largest change of the content height the
-    /// thumb's size comes from, as a share of it.
+    /// Frame-by-frame thumb movement while scrolling in one direction. The
+    /// track is `track` px long and the thumb is at least 48px long. Steps
+    /// are in pixels. `resize` is the largest relative change in the content
+    /// height used to size the thumb.
     #[derive(Debug)]
     struct ThumbMoves {
         step: f32,
@@ -3774,7 +3777,8 @@ mod test {
     ) {
         let cx = cx.add_empty_window();
 
-        // 400 items of 20px to 578px, drawn from the end, 300px at a time.
+        // Draw 400 items ranging from 20px to 578px in a 300px viewport.
+        // Start at the end.
         let state = ListState::new(400, crate::ListAlignment::Top, px(100.));
         state.set_follow_mode(FollowMode::Tail);
         let view = cx.update(|_, cx| cx.new(|_| MixedView(state.clone())));
@@ -3785,7 +3789,8 @@ mod test {
         };
         draw(cx);
 
-        // Up to the start with the list's own wheel handling, 60px a frame.
+        // Use the list's wheel handler to scroll back to the start at 60px
+        // per frame.
         let mut up = vec![thumb(&state)];
         while up.last().unwrap().fraction > 0. && up.len() < 10_000 {
             cx.simulate_event(ScrollWheelEvent {
@@ -3797,9 +3802,9 @@ mod test {
             up.push(thumb(&state));
         }
 
-        // Down to the end by the scrollbar's offset, as a wheel handler that
-        // scrolls through the scrollbar does it. The list moves exactly as
-        // far as asked.
+        // Scroll down to the end by setting the scrollbar offset on each
+        // wheel event. The list must scroll by exactly the requested
+        // distance.
         let mut down = vec![thumb(&state)];
         while down.last().unwrap().fraction < 1. && down.len() < 10_000 {
             let max = state.max_offset_for_scrollbar().y;
@@ -3833,7 +3838,8 @@ mod test {
     fn test_scrollbar_counts_estimates_for_items_not_drawn(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
 
-        // 400 items of 20px to 578px, estimated exactly, drawn from the end.
+        // Start at the end of a list of 400 items ranging from 20px to
+        // 578px. All height estimates are exact.
         struct EstimatedView(ListState);
         impl Render for EstimatedView {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -3859,7 +3865,8 @@ mod test {
         let height: f32 = (0..400).map(mixed_height).sum();
         assert_eq!(state.max_offset_for_scrollbar().y, px(height - 300.));
 
-        // And the thumb moves the same way at each step up to the start.
+        // The thumb moves in the same direction on every step back to the
+        // start.
         let mut up = vec![thumb(&state)];
         while up.last().unwrap().fraction > 0. && up.len() < 10_000 {
             cx.simulate_event(ScrollWheelEvent {
@@ -3881,8 +3888,9 @@ mod test {
     fn test_width_change_scales_heights_by_their_estimates(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
 
-        // Fifty items of 20px, then fifty that wrap, 8000px wide over the
-        // list's width. Their estimates are half their height.
+        // The first 50 items are 20px tall. The next 50 wrap to a height of
+        // 8000px divided by the list width. Each estimate is half the actual
+        // height.
         fn height(ix: usize, width: f32) -> f32 {
             if ix < 50 { 20. } else { 8000. / width }
         }
@@ -3908,7 +3916,7 @@ mod test {
             });
         };
 
-        // Every item measured once at 100px, from the end up to the start.
+        // Measure each item once at a width of 100px, starting at the end.
         state.scroll_to(gpui::ListOffset {
             item_ix: 100,
             offset_in_item: px(0.),
@@ -3925,15 +3933,15 @@ mod test {
             px(50. * 20. + 50. * 80. - 200.)
         );
 
-        // At 200px the items not drawn again count their height at 100px
-        // scaled by their estimates, which is their height at 200px.
+        // For items outside the view, scaling the height measured at 100px
+        // by the ratio of estimates gives the exact height at 200px.
         draw(cx, 200.);
         assert_eq!(
             state.max_offset_for_scrollbar().y,
             px(50. * 20. + 50. * 40. - 200.)
         );
 
-        // Items added count their estimates.
+        // New items use their estimated heights.
         state.splice(100..100, 10);
         draw(cx, 200.);
         assert_eq!(
@@ -3946,7 +3954,8 @@ mod test {
     fn test_remeasure_asks_for_new_estimates(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
 
-        // A hundred items of 20px at a scale, estimated exactly.
+        // Use exact estimates for 100 items of 20px each at the current
+        // scale.
         struct ScaledView(ListState, Rc<Cell<f32>>);
         impl Render for ScaledView {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -3971,7 +3980,8 @@ mod test {
         draw(cx);
         assert_eq!(state.max_offset_for_scrollbar().y, px(100. * 20. - 200.));
 
-        // Zoomed in, the items not drawn count their new estimates at once.
+        // After zooming in, even items outside the view use the new
+        // estimates immediately.
         scale.set(2.);
         state.remeasure();
         draw(cx);
@@ -3982,7 +3992,8 @@ mod test {
     fn test_items_that_change_count_their_new_estimates(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
 
-        // A hundred items of 20px, estimated exactly, the first few drawn.
+        // Draw the first few of 100 items of 20px each. All estimates are
+        // exact.
         struct ChangingView(ListState, Rc<RefCell<Vec<f32>>>);
         impl Render for ChangingView {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -4007,8 +4018,8 @@ mod test {
         draw(cx);
         assert_eq!(state.max_offset_for_scrollbar().y, px(100. * 20. - 200.));
 
-        // An item far below grows, as streaming text does, and the list
-        // counts its new estimate without drawing it.
+        // A row well below the viewport grows as text streams in. The list
+        // uses the new estimate without drawing the row.
         heights.borrow_mut()[90] = 220.;
         state.remeasure_items(90..91);
         draw(cx);
@@ -4017,7 +4028,7 @@ mod test {
             px(99. * 20. + 220. - 200.)
         );
 
-        // An item replaced one for one counts its new estimate too.
+        // A one-to-one replacement also uses the new estimate.
         heights.borrow_mut()[80] = 120.;
         state.splice(80..81, 1);
         draw(cx);
@@ -4031,8 +4042,8 @@ mod test {
     fn test_scrollbar_thumb_changes_speed_gradually(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
 
-        // The list of mixed heights again, drawn from the end and scrolled
-        // up with the wheel, 60px a frame.
+        // Scroll up from the end of the mixed list with the wheel at 60px
+        // per frame.
         let state = ListState::new(400, crate::ListAlignment::Top, px(100.));
         state.set_follow_mode(FollowMode::Tail);
         let view = cx.update(|_, cx| cx.new(|_| MixedView(state.clone())));
@@ -4057,11 +4068,10 @@ mod test {
             tops.push(top(thumb(&state)));
         }
 
-        // Between one frame and the next, the thumb's step changes by a
-        // small share of itself, though the rows measured keep changing the
-        // list's estimate of its height. The last viewport of travel is
-        // left out, where the thumb lands on the end together with the
-        // list.
+        // The step size should change only slightly between frames even as
+        // newly measured rows change the estimated height of the list. Skip
+        // the last viewport height of travel because the thumb must reach
+        // the end of its track when the list reaches the end.
         let steps: Vec<f32> = tops.windows(2).map(|pair| pair[0] - pair[1]).collect();
         let mut worst = (0., 0);
         for (ix, pair) in steps[2..steps.len() - 5].windows(2).enumerate() {
@@ -4095,8 +4105,8 @@ mod test {
         };
         draw(cx);
 
-        // From the end of the track to near its start, a step a frame, while
-        // the items the list scrolls to are measured.
+        // Move from the end of the track to near the start at one step per
+        // frame. The list measures items as they come into view.
         state.scrollbar_drag_started();
         let max = state.max_offset_for_scrollbar().y;
         let mut drift = px(0.);
@@ -4127,8 +4137,9 @@ mod test {
     fn test_scrollbar_reaches_both_ends_past_items_taller_than_estimated(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
 
-        // Twenty short items, then a hundred tall ones. Drawn from the start,
-        // the list estimates the tall ones far too short.
+        // The first 20 items are short. Starting there makes the list
+        // underestimate the heights of the next 100 tall items by a wide
+        // margin.
         let state = ListState::new(120, crate::ListAlignment::Top, px(0.));
         struct TallerView(ListState);
         impl Render for TallerView {
@@ -4155,7 +4166,7 @@ mod test {
         };
         draw(cx);
 
-        // Dragged past the end of the track, the list shows its last item.
+        // Dragging past the end of the track shows the last item.
         state.scrollbar_drag_started();
         let max = state.max_offset_for_scrollbar().y;
         state.set_offset_from_scrollbar(point(px(0.), -max * 0.5));
@@ -4167,7 +4178,7 @@ mod test {
         assert!(at_end(&state), "{:?}", state.logical_scroll_top());
         assert_eq!(thumb(&state).fraction, 1.);
 
-        // And past the start of the track, its first.
+        // Dragging past the start shows the first item.
         state.scrollbar_drag_started();
         state.set_offset_from_scrollbar(point(px(0.), px(10.)));
         draw(cx);
@@ -4218,8 +4229,8 @@ mod test {
         }
         assert_eq!(state.max_offset_for_scrollbar().y, px(4800.));
 
-        // At another width only the items at the start are measured again,
-        // and the others count their old heights.
+        // At the new width the list remeasures only the items at the start.
+        // The rest keep their old heights.
         cx.draw(point(px(0.), px(0.)), size(px(150.), px(200.)), |_, _| {
             view.clone().into_any_element()
         });
@@ -4234,7 +4245,8 @@ mod test {
     fn test_scrollbar_range_takes_measured_heights_at_once(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
 
-        // Fifty items of 20px, all measured, in a 200px viewport.
+        // All 50 items are 20px tall and have been measured. The viewport is
+        // 200px tall.
         let item_height = Rc::new(Cell::new(20.));
         let state = ListState::new(50, crate::ListAlignment::Top, px(0.)).measure_all();
         struct GrowingView(ListState, Rc<Cell<f32>>);
@@ -4262,16 +4274,15 @@ mod test {
         draw(cx);
         assert_eq!(state.scroll_px_offset_for_scrollbar().y, px(-123.));
 
-        // The items grow without the list scrolling, and the range grows with
-        // them at once.
+        // The range grows with the items even if the list doesn't scroll.
         item_height.set(60.);
         state.remeasure();
         draw(cx);
         assert_eq!(state.max_offset_for_scrollbar().y, px(2800.));
     }
 
-    /// Rows of the heights in `self.1`, estimated exactly, as a transcript
-    /// whose last row streams in.
+    /// A transcript with a streaming last row. The estimates match the
+    /// heights in `self.1` exactly.
     struct StreamingView(ListState, Rc<RefCell<Vec<f32>>>);
 
     impl Render for StreamingView {
@@ -4287,8 +4298,8 @@ mod test {
         }
     }
 
-    /// Sixty rows of 40px and a last row of 500px, in a window of 300px,
-    /// drawn once at the end.
+    /// Draw the end of the transcript once in a 300px window. The first 60
+    /// rows are 40px tall and the last is 500px tall.
     fn streaming_list(
         cx: &mut TestAppContext,
     ) -> (
@@ -4323,17 +4334,17 @@ mod test {
         let max = state.max_offset_for_scrollbar().y;
         assert_eq!(max, px(59. * 40. + 500. - 300.));
 
-        // The last row grows. Until the list draws it again, the range
-        // counts the row at the height it had, not at the mean of the others.
+        // When the last row grows, the list uses its previous height rather
+        // than the mean of the other rows until it draws the row again.
         heights.borrow_mut()[59] = 524.;
         state.remeasure_items(59..60);
         assert_eq!(state.max_offset_for_scrollbar().y, max);
-        // The same for a row replaced by another.
+        // Replacing a row also preserves its previous height.
         heights.borrow_mut()[10] = 100.;
         state.splice(10..11, 1);
         assert_eq!(state.max_offset_for_scrollbar().y, max);
 
-        // Drawn, the rows count the heights they are estimated at.
+        // Once drawn, the rows match their estimated heights.
         draw(cx);
         assert_eq!(
             state.max_offset_for_scrollbar().y,
@@ -4341,9 +4352,9 @@ mod test {
         );
     }
 
-    /// A reader who has scrolled up from the end while the last row streams
-    /// in, and who holds still. Between a row's growth and the next frame an
-    /// app reads the scrollbar, to decide what to show.
+    /// The reader scrolls up from the end and stops while the last row keeps
+    /// growing. The app checks the scrollbar after the row grows to decide
+    /// what to show in the next frame.
     #[gpui::test]
     fn test_reading_the_scrollbar_before_a_frame_does_not_move_the_thumb(cx: &mut TestAppContext) {
         let (cx, state, heights, view) = streaming_list(cx);
@@ -4352,7 +4363,7 @@ mod test {
                 view.clone().into_any_element()
             });
         };
-        // Scrolled up by 150px, which stops the list following the end.
+        // Scrolling up 150px stops the list from following the end.
         state.scroll_by(px(-150.));
         draw(cx);
         assert!(!state.is_following_tail());
@@ -4364,7 +4375,6 @@ mod test {
         for _ in 0..40 {
             heights.borrow_mut()[last] += 24.;
             state.remeasure_items(last..last + 1);
-            // The read the app makes before drawing.
             let before_draw = thumb(&state);
             let range = state.max_offset_for_scrollbar().y;
             draw(cx);
@@ -4380,8 +4390,8 @@ mod test {
         assert!(!state.is_following_tail());
     }
 
-    /// The same, with items that replace the last row by others, which the
-    /// list has no height for until it estimates them in the next frame.
+    /// Repeat with new rows in place of the last row. The list won't have
+    /// height estimates for them until the next frame.
     #[gpui::test]
     fn test_items_that_have_no_height_yet_do_not_move_the_thumb(cx: &mut TestAppContext) {
         let (cx, state, heights, view) = streaming_list(cx);
@@ -4390,15 +4400,16 @@ mod test {
                 view.clone().into_any_element()
             });
         };
-        // Scrolled up by 400px, so the last row is only in part on screen.
+        // Scrolling up 400px leaves only part of the last row in view.
         state.scroll_by(px(-400.));
         draw(cx);
         let held = thumb(&state);
         assert!(held.fraction < 0.9, "{held:?}");
 
-        // The last row gives way to two, which together are as tall. Counted at
-        // the mean height of the others until drawn, they leave the range
-        // shorter than the place the reader is at.
+        // Replace the last row with two rows of the same combined height.
+        // Until the next draw the list uses the mean height of the other
+        // rows. That puts the end of the estimated range short of the
+        // reader's position.
         {
             let mut heights = heights.borrow_mut();
             heights.pop();
@@ -4415,10 +4426,10 @@ mod test {
         );
     }
 
-    /// A wheel that scrolls through the scrollbar's offset, as a scroll area
-    /// laid over the list does, while the last row streams in and the app
-    /// reads the scrollbar before each frame. Each turn moves the list by
-    /// the distance asked, wherever the thumb is.
+    /// Send wheel events through the scrollbar offset to simulate a scroll
+    /// area over the list. The last row keeps growing and the app reads the
+    /// scrollbar before each frame. Each wheel event should move the list by
+    /// the requested distance regardless of the thumb position.
     #[gpui::test]
     fn test_turns_of_the_wheel_move_the_list_by_the_distance_asked_while_a_row_streams(
         cx: &mut TestAppContext,
@@ -4436,8 +4447,8 @@ mod test {
         state.scroll_by(px(-400.));
         draw(cx);
 
-        // `dy` scrolls up when positive. At an edge of the range the scroll
-        // area leaves the turn to the list.
+        // A positive `dy` scrolls up. At either end of the range the scroll
+        // area passes the wheel event to the list.
         let turn = |state: &ListState, dy: f32| {
             let max = state.max_offset_for_scrollbar().y;
             let current = state.scroll_px_offset_for_scrollbar().y.clamp(-max, px(0.));
@@ -4455,15 +4466,15 @@ mod test {
         for frame in 0..60 {
             heights.borrow_mut()[59] += 24.;
             state.remeasure_items(59..60);
-            // What the app reads before the frame, and the turn that comes
-            // before it too.
+            // Both the app's scrollbar read and the wheel event precede the
+            // frame.
             let _ = state.max_offset_for_scrollbar();
             let dy = steps[frame % steps.len()];
             let before = offset(&state);
             let end = heights.borrow().iter().sum::<f32>() - 300.;
             turn(&state, dy);
             let moved = offset(&state) - before;
-            // (Past the start or the end the list stops short.)
+            // The list stops at either end.
             if before - dy > 0. && before - dy < end {
                 worst = worst.max((moved + dy).abs());
             }
@@ -4474,8 +4485,8 @@ mod test {
 
     #[test]
     fn test_the_thumb_stays_on_its_track() {
-        // A thumb that was moving down with more speed than the list has
-        // distance left would pass the end of its track.
+        // The thumb could overshoot the end of the track if the list reaches
+        // the bottom before the thumb has slowed down.
         for fraction in [-0.2, 0., 0.4, 1., 1.05, 1.3] {
             for offset in [10., 500., 940., 995.] {
                 for pull in [0., 0.1, 1.] {
@@ -4511,15 +4522,15 @@ mod test {
         let end = offset(&state);
         assert_eq!(end, 59. * 40. + 500. - 300.);
 
-        // Something else scrolls the list, and the wheel turns before the next
-        // frame. Both moves count.
+        // The wheel event and an earlier scroll both count toward the next
+        // frame.
         state.scroll_by(px(-1000.));
         wheel(cx, 60.);
         assert_eq!(offset(&state), end - 1060.);
         draw(cx);
         assert_eq!(offset(&state), end - 1060.);
 
-        // Two turns before a frame count both.
+        // Two wheel events before the next frame also count.
         wheel(cx, -30.);
         wheel(cx, -30.);
         assert_eq!(offset(&state), end - 1000.);

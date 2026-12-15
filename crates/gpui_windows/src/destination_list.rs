@@ -211,8 +211,8 @@ fn icon_location(icon: &JumpListIcon) -> anyhow::Result<(HSTRING, i32)> {
     })
 }
 
-/// Tells Windows that the document at `path` was used, for the user's Recent
-/// items and the Recent category of the app's jump list.
+/// Reports the document at `path` to Windows for the user's Recent items and the Recent
+/// category of the app's jump list.
 pub(crate) fn add_recent_document(path: &Path) {
     let path = HSTRING::from(path.as_os_str());
     // A process with an explicit AppUserModelID names it, so that the document

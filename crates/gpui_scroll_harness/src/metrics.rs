@@ -1,17 +1,17 @@
-//! What the runs measure, and the report that compares them.
+//! Measurements and comparisons across runs.
 
 use std::fmt::Write as _;
 
 use crate::run::{LegRun, Run, WHEEL_STEP};
 use crate::view::VIEWPORT;
 
-/// How one leg of a scenario went, step by step of the wheel.
+/// Measurements for each wheel step in one leg of a scenario.
 #[derive(Clone, Debug, Default)]
 pub struct LegMetrics {
     pub scenario: String,
     pub leg: String,
-    /// Whether the leg starts over rows the list hasn't measured at its
-    /// width, where the thumb has to guess.
+    /// Whether the leg starts over rows that haven't been measured at the
+    /// current width. The thumb then depends on estimates.
     pub unmeasured: bool,
     pub rows: usize,
     pub content: f32,
@@ -26,11 +26,11 @@ pub struct LegMetrics {
     pub ratio_mean: f32,
     pub ratio_sd: f32,
     pub ratio_cv: f32,
-    /// The largest and smallest travel per step, as shares of the median.
+    /// Maximum and minimum travel per step relative to the median.
     pub spike: f32,
     pub dip: f32,
-    /// The largest change of travel from one step to the next, and their
-    /// root mean square, as shares of the median travel.
+    /// The largest and root mean square changes in travel between
+    /// consecutive steps. Both are relative to median travel.
     pub jerk: f32,
     pub jerk_rms: f32,
     /// Steps that moved the thumb against the wheel, and the largest.
@@ -39,13 +39,14 @@ pub struct LegMetrics {
     /// How far the thumb was from where exact heights put it, in px.
     pub error_max: f32,
     pub error_mean: f32,
-    /// Steps that changed the thumb's length, the largest change and the
+    /// Steps that changed the thumb's length, the largest change, and the
     /// whole range, in px.
     pub length_changes: usize,
     pub length_max: f32,
     pub length_range: f32,
-    /// The content height the scrollbar's size came from, its largest
-    /// change in a step and its whole range, as shares of the exact height.
+    /// The largest single-step change and total range of the content
+    /// height used to size the scrollbar. Both are relative to the exact
+    /// height.
     pub estimate_max: f32,
     pub estimate_range: f32,
     /// Steps that moved the content by more or less than the wheel asked.
@@ -55,12 +56,12 @@ pub struct LegMetrics {
     pub frame_p50: f32,
     pub frame_p95: f32,
     pub frame_max: f32,
-    /// Idle frames after each step, in ms a step.
+    /// Time spent on idle frames in ms per step.
     pub idle_mean: f32,
     /// Rows drawn or measured each step.
     pub renders_mean: f32,
     pub renders_max: u32,
-    /// The scrollbar's questions to the list each frame, in µs.
+    /// Time in µs per frame spent querying the list for scrollbar data.
     pub query_mean: f32,
     /// Handling the wheel event, in µs.
     pub event_mean: f32,
@@ -217,7 +218,7 @@ pub fn leg_metrics(run: &Run, leg_ix: usize) -> LegMetrics {
     }
 }
 
-/// The two tables of the report, one line per leg.
+/// Returns the two report tables with one row per leg.
 pub fn tables(legs: &[LegMetrics]) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -326,8 +327,8 @@ pub fn tables(legs: &[LegMetrics]) -> String {
     out
 }
 
-/// One line per score over the legs over unmeasured rows, the worst of
-/// them, for a quick comparison.
+/// Returns the worst and mean values of each metric across legs with
+/// unmeasured rows. Each metric gets one line for easy comparison.
 pub fn summary(legs: &[LegMetrics]) -> String {
     let unmeasured: Vec<&LegMetrics> = legs.iter().filter(|leg| leg.unmeasured).collect();
     let worst =
@@ -381,7 +382,8 @@ KEY
   ev µs     handling a wheel event (with GPUI Kit's mask, its questions to the list and set_offset_from_scrollbar)
 ";
 
-/// One line per step of every leg, for plotting and diffing.
+/// Returns one line per step of every leg for plotting and comparing
+/// runs.
 pub fn trace(run: &Run) -> String {
     let mut out = String::from(
         "leg\tstep\titem\tkind\toffset_in_item\texact_offset\tthumb_top\tthumb_length\texact_top\texact_length\tmax\toffset\tframe_us\tidle_us\trows\n",
@@ -414,7 +416,7 @@ pub fn trace(run: &Run) -> String {
     out
 }
 
-/// One line per frame, idle frames included.
+/// Returns one line per frame, including idle frames.
 pub fn frames(run: &Run) -> String {
     let mut out = String::from("leg\tframe\tstep\tthumb_top\tthumb_length\n");
     for leg in &run.legs {

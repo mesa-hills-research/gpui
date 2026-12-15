@@ -32,26 +32,27 @@ impl Clone for KeyBinding {
 impl KeyBinding {
     /// Construct a new keybinding from the given data. Panics on parse error.
     ///
-    /// `keystrokes` holds one or more keystrokes separated by spaces, each written as
-    /// [`Keystroke::parse`] describes.
+    /// Pass one or more space-separated keystrokes in `keystrokes`. See [`Keystroke::parse`]
+    /// for the syntax.
     ///
-    /// A chord that types a symbol can be written as the symbol (`ctrl-|`) or with Shift on its
-    /// key (`ctrl-shift-\`). Platforms send Ctrl+Shift+\ as `ctrl-|`, and both spellings match
-    /// it. The binding shows as written, so `ctrl-shift-\` reads as Ctrl+Shift+\ in a menu.
-    /// Older versions of GPUI match only the symbol, so an app that supports them writes that.
-    /// `null` and `Unbind` remove a binding in either spelling, in dispatch and in the shortcut
-    /// a menu shows.
+    /// To bind a chord that types a symbol, use the symbol (`ctrl-|`) or Shift and the key
+    /// (`ctrl-shift-\`). Both match `Ctrl+Shift+\` when the platform sends `ctrl-|`. Menus show
+    /// the binding as written, so `ctrl-shift-\` appears as `Ctrl+Shift+\`. Use the symbol for
+    /// compatibility with older GPUI versions that match only that form. Both `null` and
+    /// `Unbind` remove either spelling from dispatch and menu shortcuts.
     ///
-    /// Shift on a key means the symbol a US keyboard types. `ctrl-shift-2` is Ctrl+@, which a UK
-    /// keyboard types with Shift+', and the chord on its Shift+2 types `"` and needs `ctrl-"`.
-    /// Layouts that type digits with Shift, such as a French one, send the digit, so
-    /// `ctrl-shift-1` written for `new` never matches there.
+    /// This constructor interprets Shift using a US keyboard layout. For example,
+    /// `ctrl-shift-2` means Ctrl+@. On a UK keyboard, Shift+' types `@` and Shift+2 types `"`,
+    /// so use `ctrl-"` for Ctrl+Shift+2. On a French keyboard, Shift+1 sends the digit `1`. A
+    /// binding created with `new` for `ctrl-shift-1` won't match it.
     ///
-    /// [`KeyBinding::load`] with [`App::keyboard_mapper`](crate::App::keyboard_mapper) reads the
-    /// active layout instead on Windows and Linux, so `ctrl-shift-2` is Ctrl+Shift+2 on a UK
-    /// keyboard and `ctrl-shift-1` matches on a French one. On Linux a key that types a non-ASCII
-    /// symbol (`£`, `§`, `ř`) keeps the US reading, so `ctrl-shift-3` still reads as `ctrl-#`
-    /// there. A binding keeps the keys it was loaded with, so an app loads its keymap again from
+    /// On Windows and Linux, use [`KeyBinding::load`] with
+    /// [`App::keyboard_mapper`](crate::App::keyboard_mapper) to follow the active layout. Then
+    /// `ctrl-shift-2` matches Ctrl+Shift+2 on a UK keyboard and `ctrl-shift-1` matches on a
+    /// French one. Linux keeps the US mapping for keys that type non-ASCII symbols such as `£`,
+    /// `§`, and `ř`. For example, `ctrl-shift-3` still means `ctrl-#` on such a key.
+    ///
+    /// Bindings keep the keys they were loaded with. Reload the keymap from
     /// [`App::on_keyboard_layout_change`](crate::App::on_keyboard_layout_change).
     pub fn new<A: Action>(keystrokes: &str, action: A, context: Option<&str>) -> Self {
         let context_predicate =

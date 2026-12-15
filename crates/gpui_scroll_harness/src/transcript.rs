@@ -1,8 +1,8 @@
-//! A long transcript of a conversation with a coding agent, as rows of very
-//! different heights, from one-line notices and collapsed tool calls to wrapped
-//! prose, code blocks, open tool output and image thumbnails. The kinds,
-//! sizes and spacing follow a chat transcript such as Arko Studio's, and a
-//! seed makes every run lay out the same rows.
+//! Generates a long conversation with a coding agent. Row types, sizes,
+//! and spacing follow chat transcripts like Arko Studio's. Heights vary
+//! from one-line notices and collapsed tool calls to wrapped prose, code
+//! blocks, open tool output, and image thumbnails. The same seed produces
+//! the same rows on every run.
 
 use gpui::{
     AnyElement, FontWeight, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div,
@@ -10,7 +10,7 @@ use gpui::{
 };
 use gpui_screenshot::{MONO_FAMILY, SANS_FAMILY};
 
-/// The widest the reading column gets, side padding included.
+/// The maximum column width including side padding.
 pub const COLUMN: f32 = 736.;
 /// The side padding inside the reading column.
 pub const SIDE_PADDING: f32 = 16.;
@@ -20,21 +20,22 @@ pub const SHOWN_LINES: usize = 40;
 /// What a row shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// Where the conversation was resumed, a rule with a label.
+    /// A labeled rule marking where the conversation resumed.
     Separator,
     /// The user's message in a bubble.
     User,
-    /// A message that only kept the prompt cache warm, one quiet line.
+    /// A single unobtrusive line for a message sent only to keep the
+    /// prompt cache warm.
     Refresh,
-    /// The agent's thinking, collapsed to one line.
+    /// The agent's thinking collapsed to one line.
     Thinking,
-    /// A tool call, collapsed to one line.
+    /// A tool call collapsed to one line.
     Call,
     /// A tool call opened to show its output.
     CallOpen,
     /// Several calls folded into one line.
     Group,
-    /// A notice from the app, one or two lines.
+    /// A one- or two-line notice from the app.
     Notice,
     /// A paragraph of the reply.
     Paragraph,
@@ -42,13 +43,14 @@ pub enum Kind {
     Heading,
     /// A bulleted list in the reply.
     Bullets,
-    /// A code block in the reply, which scrolls sideways instead of wrapping.
+    /// A code block in the reply. It scrolls horizontally instead of
+    /// wrapping.
     Code,
     /// An image thumbnail in the reply.
     Image,
     /// The actions under a reply.
     Actions,
-    /// The turn's footer, with its time and cost.
+    /// The time and cost in the turn's footer.
     Turn,
 }
 
@@ -78,8 +80,8 @@ impl Kind {
 #[derive(Clone, Debug)]
 pub struct Row {
     pub kind: Kind,
-    /// The row's text, which is the prose, the one-line label, or the lines of code
-    /// or output, separated by newlines.
+    /// The text for this row. It can contain prose, a one-line label, or
+    /// newline-separated lines of code or output.
     pub text: SharedString,
     /// The items of a bulleted list.
     pub items: Vec<SharedString>,
@@ -87,8 +89,8 @@ pub struct Row {
     pub lines: usize,
     /// The space above the row, in rems.
     pub gap: f32,
-    /// The characters of the row's text, or of each of its items, counted
-    /// once, as an app keeps them.
+    /// Cached character counts for the row's text or each list item.
+    /// Compute them once as an app would.
     char_count: usize,
     item_chars: Vec<usize>,
 }
@@ -118,24 +120,25 @@ impl Row {
         self
     }
 
-    /// The characters of prose the row wraps, in its text or its items.
+    /// Returns the number of characters of prose to wrap in the text or
+    /// list items.
     pub fn chars(&self) -> usize {
         self.char_count
     }
 
-    /// The characters of each item of a bulleted list.
+    /// Returns the character count for each item in a bulleted list.
     pub fn item_chars(&self) -> &[usize] {
         &self.item_chars
     }
 
-    /// The lines of code or output the row shows.
+    /// Returns the number of visible lines of code or output.
     pub fn shown_lines(&self) -> usize {
         self.lines.min(SHOWN_LINES)
     }
 }
 
-/// A small, fast generator of pseudo-random numbers (SplitMix64), so the
-/// same seed makes the same transcript everywhere.
+/// A small, fast SplitMix64 pseudorandom number generator. The same seed
+/// gives the same transcript on every platform.
 pub struct Rng(u64);
 
 impl Rng {
@@ -151,12 +154,12 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    /// A number from `low` up to and including `high`.
+    /// Returns a number between `low` and `high` inclusive.
     pub fn range(&mut self, low: usize, high: usize) -> usize {
         low + (self.next() % (high - low + 1) as u64) as usize
     }
 
-    /// A number from 0 to 1.
+    /// Returns a number from 0 to 1.
     pub fn unit(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1u64 << 24) as f32
     }
@@ -243,7 +246,7 @@ const WORDS: &[&str] = &[
     "proportional",
 ];
 
-/// Sentences of about `chars` characters.
+/// Generates sentences totaling about `chars` characters.
 fn prose(rng: &mut Rng, chars: usize) -> String {
     let mut text = String::new();
     while text.len() < chars {
@@ -305,7 +308,7 @@ const TOOLS: &[&str] = &[
     "list_files",
 ];
 
-/// The rows of `turns` turns of a conversation made from `seed`.
+/// Generates a transcript of `turns` conversation turns from `seed`.
 pub fn transcript(turns: usize, seed: u64) -> Vec<Row> {
     let mut rng = Rng::new(seed);
     let mut rows = Vec::new();
@@ -445,7 +448,7 @@ fn one_line(label: &SharedString, mark: u32) -> gpui::Div {
         )
 }
 
-/// The element of `row`, the `ix`th of the transcript.
+/// Renders `row` at index `ix` in the transcript.
 pub fn render_row(row: &Row, ix: usize) -> AnyElement {
     let body = match row.kind {
         Kind::Separator => div()

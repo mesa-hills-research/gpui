@@ -1,4 +1,4 @@
-//! The scenarios, and the wheel scrolling that drives the list through them.
+//! Scenarios and the wheel events that scroll through them.
 
 use std::{rc::Rc, time::Duration, time::Instant};
 
@@ -13,14 +13,14 @@ use crate::adopt::{Facts, adopt};
 use crate::transcript::{Row, transcript};
 use crate::view::{Harness, OVERDRAW, PADDING, Thumb, Truth, VIEWPORT, Wheel};
 
-/// The list's width, and the narrower one the resize scenario changes to.
+/// The initial list width and the narrower width used after a resize.
 pub const WIDE: f32 = 800.;
 pub const NARROW: f32 = 560.;
-/// How far one step of the wheel scrolls, one notch of three lines.
+/// The distance scrolled by one wheel notch (three lines).
 pub const WHEEL_STEP: f32 = 60.;
-/// The time between frames, for the idle frames between steps.
+/// The interval between idle frames between wheel steps.
 pub const FRAME: Duration = Duration::from_micros(16_667);
-/// A leg that hasn't reached its end after this many steps is cut short.
+/// The maximum number of steps before a leg stops short of the end.
 const MAX_STEPS: usize = 20_000;
 
 /// Which end of the list the window opens at.
@@ -28,7 +28,7 @@ const MAX_STEPS: usize = 20_000;
 pub enum Start {
     /// At the start.
     Head,
-    /// At the end, following new rows, as a chat transcript opens.
+    /// Open at the end and follow new rows like a chat transcript.
     Tail,
 }
 
@@ -136,15 +136,16 @@ pub struct Options {
     pub medium_turns: usize,
     pub short_turns: usize,
     pub seed: u64,
-    /// Frames for each step of the wheel, the one after the step and then
-    /// idle ones.
+    /// The number of frames per wheel step, including the first frame
+    /// after the step and any idle frames.
     pub frames_per_step: usize,
-    /// Whether idle frames redraw the window, as when an animation runs
-    /// elsewhere in it. Otherwise they draw only when something asked for a
-    /// frame, such as `Window::request_animation_frame`.
+    /// Whether to redraw on every idle frame to simulate an animation
+    /// elsewhere in the window. Otherwise the window redraws only on
+    /// request, for example after `Window::request_animation_frame`.
     pub refresh_idle: bool,
-    /// Idle frames after the window opens, before the first step, as when
-    /// a reader looks at the list before scrolling it.
+    /// The number of idle frames between opening the window and the first
+    /// step. This simulates a reader looking at the list before
+    /// scrolling.
     pub settle_frames: usize,
 }
 
@@ -157,7 +158,7 @@ pub struct Step {
     pub thumb: Thumb,
     /// The thumb as drawn if every row's height were known.
     pub exact: Thumb,
-    /// How far down the content the list is, by the rows' real heights.
+    /// The scroll position calculated from actual row heights.
     pub exact_offset: f32,
     /// How long the wheel event and the frame after it took, in ns.
     pub event_ns: u64,
@@ -177,7 +178,8 @@ pub struct Frame {
 
 pub struct LegRun {
     pub leg: Leg,
-    /// The state the leg starts from, then one per step of the wheel.
+    /// The initial state of the leg followed by the state after each
+    /// wheel step.
     pub steps: Vec<Step>,
     pub frames: Vec<Frame>,
     /// The content's real height at the leg's width.
@@ -188,8 +190,8 @@ pub struct Run {
     pub scenario: Scenario,
     pub rows: Rc<Vec<Row>>,
     pub legs: Vec<LegRun>,
-    /// The bytes the process had allocated at the end, before the window
-    /// closed.
+    /// The number of bytes still allocated at the end of the run before
+    /// closing the window.
     pub heap: usize,
 }
 
@@ -202,7 +204,7 @@ pub struct Shot<'a> {
 
 pub type Film<'a> = dyn FnMut(&mut ScreenshotApp, WindowHandle<Harness>, &Shot) -> Result<()> + 'a;
 
-/// The heights of `rows` at `width`, from laying each one out once.
+/// Lays out each row in `rows` once at `width` and returns the heights.
 pub fn measure(app: &mut ScreenshotApp, rows: &Rc<Vec<Row>>, width: f32) -> Result<Vec<f32>> {
     let truth = Truth::new(rows.clone(), px(width));
     let heights = truth.heights.clone();
@@ -215,9 +217,8 @@ pub fn measure(app: &mut ScreenshotApp, rows: &Rc<Vec<Row>>, width: f32) -> Resu
     Ok(heights)
 }
 
-/// An idle frame: the clock moves on by a frame, and the window draws if
-/// something asked for a frame (or always, with `refresh`). Returns how long
-/// it took, in ns.
+/// Advances the clock by one frame. Draws the window on request or
+/// unconditionally if `refresh` is set. Returns the elapsed time in ns.
 fn idle_frame(app: &mut ScreenshotApp, window: AnyWindowHandle, refresh: bool) -> Result<u64> {
     app.advance_clock(FRAME);
     app.run_until_parked();
@@ -249,8 +250,8 @@ pub fn rows_for(scenario: &Scenario, options: &Options) -> Rc<Vec<Row>> {
     Rc::new(transcript(turns, options.seed))
 }
 
-/// Scrolls through `scenario` with the wheel, one leg after the other.
-/// `film` sees every step, and `hud_height` makes room for its caption.
+/// Scrolls through each leg of `scenario` with the wheel. Calls `film` on
+/// every step and reserves `hud_height` for the caption.
 pub fn run(
     app: &mut ScreenshotApp,
     scenario: &Scenario,
@@ -372,10 +373,10 @@ pub fn run(
         while steps.len() <= MAX_STEPS {
             renders.set(0);
             draws.set(0);
-            // In GPUI's test mode a window that an update leaves dirty is
-            // drawn as the update's effects are flushed, so the frame after
-            // the wheel event is drawn within this update, after the
-            // callbacks the last frame asked to run before the next one.
+            // In test mode GPUI draws dirty windows when it flushes the
+            // update's effects. The frame after the wheel event runs
+            // inside this update, after the callbacks scheduled by the
+            // previous frame.
             app.advance_clock(FRAME);
             app.run_until_parked();
             let started = Instant::now();
@@ -425,8 +426,9 @@ pub fn run(
                 || (f32::from(step.top.offset_in_item) - f32::from(last.top.offset_in_item)).abs()
                     > 0.001;
             if !moved {
-                // At the end of the list the step did nothing. Its frames stay
-                // in the trace, so a thumb that eases can be seen settling.
+                // This step didn't scroll because the list reached the
+                // end. Keep the frames in the trace to show the thumb
+                // settling if it uses easing.
                 break;
             }
             steps.push(step);
@@ -460,8 +462,8 @@ pub fn run(
     })
 }
 
-/// Frame times of a list of many rows while its width changes by a pixel a
-/// frame, as when a window's edge is dragged, and while nothing changes.
+/// Frame times for a long list at a fixed width and during a simulated
+/// window resize of one pixel per frame.
 pub struct ResizeBench {
     pub rows: usize,
     pub estimates: String,
@@ -471,9 +473,9 @@ pub struct ResizeBench {
     pub drag: Vec<f32>,
 }
 
-/// Opens a list of `count` rows (the long transcript, repeated) with the
-/// estimates `estimates` picks, draws frames without a change, then drags
-/// its width from 800 to 700px a pixel a frame.
+/// Repeats the long transcript to fill a list of `count` rows and applies
+/// the mode in `estimates`. Draws frames at a fixed width and then
+/// narrows the list from 800 to 700px by one pixel per frame.
 pub fn bench_resize(
     app: &mut ScreenshotApp,
     count: usize,

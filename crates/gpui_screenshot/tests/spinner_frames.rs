@@ -1,6 +1,6 @@
-//! The cost of a frame in which a spinner turns in a cached pane of rows, as the pane redraws to
-//! turn the spinner, as the window's root view redraws with the pane reused, and as the spinner is
-//! a paint animation. It prints the times of frames in a release build:
+//! Measures frame times for a spinner in a cached pane of rows. Compare redrawing the pane,
+//! redrawing the window's root view while reusing the pane, and using a paint animation for the
+//! spinner. Run a release build to print frame times:
 //!
 //! ```sh
 //! cargo test -p mhr-gpui-screenshot --release --test spinner_frames -- --ignored --nocapture

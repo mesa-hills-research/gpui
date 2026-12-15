@@ -1,10 +1,12 @@
-//! How steadily a list's scrollbar moves while the list is scrolled by the
-//! wheel through rows it hasn't measured yet, over a transcript of rows of
-//! very different heights, with and without height estimates, while a row
-//! streams in, and across a zoom. The tests print their numbers and assert
-//! the properties the estimates are for. `ATTRIBUTE=1` prints the list's
-//! numbers behind every step off the median, and `INDEX=1` the numbers a
-//! thumb placed by item index would get.
+//! Tests for smooth scrollbar movement as the wheel brings unmeasured rows
+//! into view. The transcript mixes rows of very different heights. Cases
+//! cover scrolling with and without height estimates, streaming a reply, and
+//! zooming.
+//!
+//! The tests print measurements and check how estimates affect the thumb.
+//! Set `ATTRIBUTE=1` to see the list state before and after each step that
+//! differs from the median by more than 40%. Set `INDEX=1` to compare a
+//! thumb positioned by item index.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -17,15 +19,17 @@ const WIDTH: f32 = 800.;
 const HEIGHT: f32 = 600.;
 const WHEEL: f32 = 60.;
 const OVERDRAW: f32 = 400.;
-/// The kit's shortest thumb.
+/// The minimum thumb length in GPUI Kit.
 const MIN_THUMB: f32 = 48.;
 
-/// Heights of a transcript's rows at 800px wide. A turn is the user's
-/// question, a few collapsed reads (every fourth call open), a long shell
-/// output every third turn, a reply of one of five kinds (one line, five
-/// paragraphs of prose, a code block of 30 lines, one capped at 40 lines, or
-/// a list of 8 points), the reply's actions and the turn's footer. Markdown
-/// blocks are rows of their own.
+/// Returns row heights for a transcript 800px wide. Each turn includes a
+/// question, some read calls, a reply, actions, and a footer. Every third
+/// turn also includes long shell output. Calls are collapsed except for
+/// every fourth call.
+///
+/// Replies cycle through one line, five paragraphs, a 30-line code block, a
+/// code block capped at 40 lines, and an eight-point list. Each Markdown
+/// block gets its own row.
 pub(super) fn transcript_rows(turns: usize) -> Vec<f32> {
     let mut rows = Vec::new();
     let mut calls = 0;
@@ -54,7 +58,8 @@ pub(super) fn transcript_rows(turns: usize) -> Vec<f32> {
     rows
 }
 
-/// An estimate of row `ix`'s height from its real height.
+/// A function that estimates a row's height from its index and actual
+/// height.
 pub(super) type Estimate = Rc<dyn Fn(usize, f32) -> f32>;
 
 pub(super) struct RowsView {
@@ -109,18 +114,18 @@ pub(super) fn thumb(state: &ListState) -> Thumb {
     }
 }
 
-/// The list's own numbers behind a thumb, for attributing a spike.
+/// List state for diagnosing spikes in thumb movement.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Inside {
-    /// The scroll range by the estimates.
+    /// The estimated scroll range.
     pub max: f32,
-    /// How far down the list the scroll top is, by the estimates.
+    /// The estimated scroll offset.
     pub offset: f32,
-    /// The height counted for each item of unknown height.
+    /// The estimate for each item of unknown height.
     pub estimate: f32,
     /// Items of unknown height.
     pub unknown: usize,
-    /// The thumb's place, and the list's.
+    /// The relative positions of the thumb and the list.
     pub fraction: f32,
     pub line: f32,
 }
@@ -139,29 +144,30 @@ pub(super) fn inside(state: &ListState) -> Inside {
     }
 }
 
-/// How steadily the thumb moved, one wheel step a frame, scrolling one way.
+/// Thumb movement while scrolling in one direction at one wheel step per
+/// frame.
 #[derive(Debug, Default)]
 pub(super) struct Steadiness {
     pub steps: usize,
-    /// Of the thumb's travel per step, in px.
+    /// Statistics for thumb travel in pixels per step.
     pub mean: f32,
     pub sd: f32,
     pub cv: f32,
     pub median: f32,
     pub max: f32,
-    /// The largest step against the median.
+    /// The ratio of the largest step to the median.
     pub spike: f32,
     /// The 5th and 95th percentiles of the travel.
     pub p05: f32,
     pub p95: f32,
-    /// Steps off the median by over 10% and over 25%.
+    /// Counts of steps that differ from the median by more than 10% and 25%.
     pub off10: usize,
     pub off25: usize,
-    /// Steps against the scrolling, and the largest.
+    /// The number of backward steps and the largest distance back.
     pub backwards: usize,
     pub backward: f32,
-    /// Frames where the thumb's length changed by over half a pixel, the
-    /// largest change, and the sum of the changes.
+    /// The number of frames in which the thumb length changed by more than
+    /// half a pixel, the largest change, and the sum of all changes.
     pub resizes: usize,
     pub resize: f32,
     pub resized: f32,
@@ -208,20 +214,20 @@ pub(super) fn steadiness(thumbs: &[Thumb], down: bool) -> Steadiness {
     s
 }
 
-/// A deterministic error of up to `pct` either way, by item.
+/// Returns a deterministic per-item multiplier within `pct` of 1.
 pub(super) fn jitter(ix: usize, pct: f32) -> f32 {
     let unit = ((ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f32 / (1u64 << 24) as f32;
     1. + pct * (unit * 2. - 1.)
 }
 
-/// Whether a row of `height` depends on the width: prose and lists do,
-/// fixed rows and code blocks don't.
+/// Returns whether the height of a row depends on the width. It does for
+/// prose and lists but not for fixed rows or code blocks.
 pub(super) fn is_prose(height: f32) -> bool {
     height == 132. || height == 192.
 }
 
-/// Prints every step whose travel is off the median by over 40%, with the
-/// list's numbers before and after it.
+/// Prints each step that differs from the median by more than 40% and the
+/// list state before and after that step.
 pub(super) fn attribute(label: &str, thumbs: &[Thumb], insides: &[Inside], down: bool) {
     let s = steadiness(thumbs, down);
     for (ix, pair) in thumbs.windows(2).enumerate() {
@@ -251,8 +257,8 @@ pub(super) fn attribute(label: &str, thumbs: &[Thumb], insides: &[Inside], down:
     }
 }
 
-/// A turn of the wheel, through the list's own handler, or through the
-/// scrollbar's offset as the kit's ScrollableMask sends it.
+/// Sends a wheel event to the list's own handler or changes the scrollbar
+/// offset as GPUI Kit's `ScrollableMask` does.
 pub(super) fn wheel(cx: &mut gpui::VisualTestContext, state: &ListState, dy: f32, by_bar: bool) {
     if by_bar {
         let max = state.max_offset_for_scrollbar().y;
@@ -268,8 +274,8 @@ pub(super) fn wheel(cx: &mut gpui::VisualTestContext, state: &ListState, dy: f32
     });
 }
 
-/// Scrolls a transcript of 60 turns up from its end by the wheel, then back
-/// down, one step a frame, and reports how steadily the thumb moved.
+/// Scrolls a 60-turn transcript up from the end and back down at one wheel
+/// step per frame. Reports how steadily the thumb moved in each direction.
 pub(super) fn run_transcript(
     cx: &mut TestAppContext,
     label: &str,
@@ -279,8 +285,8 @@ pub(super) fn run_transcript(
     run_transcript_of(cx, label, 60, 1, by_bar, estimate)
 }
 
-/// A transcript of `turns` turns, drawn `frames` times a wheel step (the
-/// frames after the first are idle).
+/// Scrolls a transcript of `turns` turns. Draws `frames` frames per wheel
+/// step. All but the first frame are idle.
 pub(super) fn run_transcript_of(
     cx: &mut TestAppContext,
     label: &str,
@@ -344,9 +350,9 @@ pub(super) fn run_transcript_of(
     eprintln!("{label} up:   {up_s:?}");
     eprintln!("{label} down: {down_s:?}");
     if std::env::var("INDEX").is_ok() {
-        // A thumb placed by the item index alone (the item at the top, and
-        // the share of it scrolled past), as a list that scrolls by item
-        // would place it: no estimates, so no corrections.
+        // For comparison, position the thumb by item index alone. Use the
+        // index of the top item plus the fraction scrolled past. Scrolling
+        // by item needs neither height estimates nor corrections.
         let by_index = |thumbs: &[Thumb], tops: &[gpui::ListOffset]| {
             thumbs
                 .iter()
@@ -378,9 +384,9 @@ pub(super) fn run_transcript_of(
     (up_s, down_s)
 }
 
-/// Without estimates, by the list's own wheel handling and by the
-/// scrollbar's offset, as GPUI Kit's mask sends the wheel. The thumb never
-/// steps back and reaches both ends.
+/// Checks both the list's wheel handler and GPUI Kit's approach of setting
+/// the scrollbar offset. Without height estimates the thumb should reach
+/// both ends without stepping backward.
 #[gpui::test]
 fn smooth_baseline(cx: &mut TestAppContext) {
     for (label, by_bar) in [("baseline-list", false), ("baseline-bar", true)] {
@@ -394,8 +400,8 @@ fn smooth_baseline(cx: &mut TestAppContext) {
     }
 }
 
-/// A view of rows whose heights change, estimated by `estimate` from the
-/// rows' heights now and as they were at first.
+/// A view with variable row heights. The `estimate` callback has access to
+/// both the current and initial heights.
 struct ChangingView {
     state: ListState,
     heights: Rc<RefCell<Vec<f32>>>,
@@ -418,8 +424,8 @@ impl Render for ChangingView {
     }
 }
 
-/// A list of the transcript's rows that change, at the end, following it,
-/// and a way to draw it.
+/// Creates a transcript with variable row heights and returns the state and
+/// view needed to draw it. The list starts at the end and follows it.
 fn changing_list(
     cx: &mut TestAppContext,
     estimate: fn(usize, &[f32], &[f32]) -> f32,
@@ -445,25 +451,26 @@ fn changing_list(
     (cx, state, heights, view)
 }
 
-/// The rows' heights now, which an app that estimates from the rows'
-/// content knows.
+/// Returns the current row height to model estimates based on the latest
+/// content.
 fn estimate_now(ix: usize, now: &[f32], _: &[f32]) -> f32 {
     now[ix]
 }
 
-/// The rows' heights as they were at first, as an app whose estimates don't
-/// follow the rows' content would give.
+/// Returns the initial row height to model estimates that ignore content
+/// changes.
 fn estimate_first(ix: usize, _: &[f32], first: &[f32]) -> f32 {
     first[ix]
 }
 
-/// The last row grows a line a step, as a reply streams in, while the reader
-/// scrolls up away from it, then holds still, then scrolls back down to it.
-/// Each growth reaches the list as `remeasure_items` for the row, which asks
-/// for its estimate again. An estimate that follows the row's text counts
-/// it as it grows, and an estimate that doesn't leaves the list with the
-/// row's old height until it draws the row again. The other rows are
-/// estimated exactly, so what's left is the growing row's doing.
+/// Checks how the thumb moves as a reply streams in. The last row grows by
+/// one line per frame while the reader scrolls up and pauses. Each call to
+/// `remeasure_items` requests a new estimate for that row. When the reply
+/// ends, the reader scrolls back down.
+///
+/// Estimates based on the text track the row's growth. With a fixed estimate
+/// the list uses the old height until it draws the row again. All other
+/// estimates are exact to isolate the effect of the growing row.
 #[gpui::test]
 fn smooth_streaming(cx: &mut TestAppContext) {
     for (label, follows) in [("stream-old-height", false), ("stream-estimate", true)] {
@@ -487,12 +494,12 @@ fn smooth_streaming(cx: &mut TestAppContext) {
             state.remeasure_items(last..last + 1);
         };
 
-        // Away from the end first, so the growing row is off screen.
+        // Scroll far enough to put the last row off screen before it starts
+        // growing.
         for _ in 0..40 {
             wheel(cx, &state, WHEEL, true);
             draw(cx);
         }
-        // Up while the row grows.
         let mut up = vec![thumb(&state)];
         for _ in 0..150 {
             grow(&state);
@@ -500,7 +507,6 @@ fn smooth_streaming(cx: &mut TestAppContext) {
             draw(cx);
             up.push(thumb(&state));
         }
-        // Holding still while the row grows.
         let held = thumb(&state);
         let (mut moved, mut resized) = (0f32, 0f32);
         for _ in 0..100 {
@@ -510,7 +516,6 @@ fn smooth_streaming(cx: &mut TestAppContext) {
             moved = moved.max((now.top - held.top).abs());
             resized = resized.max((now.length - held.length).abs());
         }
-        // Back down to the end, over the grown row.
         let mut down = vec![thumb(&state)];
         while down.last().unwrap().fraction < 1. && down.len() < 3000 {
             wheel(cx, &state, -WHEEL, true);
@@ -530,23 +535,22 @@ fn smooth_streaming(cx: &mut TestAppContext) {
             "{label}: the thumb moved while the reader held still"
         );
         if follows {
-            // Counted as it grows, the row never surprises the thumb.
+            // Tracking the row's growth keeps the thumb moving steadily.
             assert!(
                 down_s.spike < 1.01 && down_s.backwards == 0,
                 "{label}: {down_s:?}"
             );
         } else {
-            // Counted only once drawn, it does.
+            // Waiting for the next draw makes the thumb step backward.
             assert!(down_s.backwards > 0, "{label}: {down_s:?}");
         }
     }
 }
 
-/// A zoom of 125% midway up the list. Every row grows by a quarter, which
-/// the app tells the list of with `remeasure()`, and the list asks for every
-/// estimate again. Estimates in line units rescale to the new zoom, exact
-/// by construction, and estimates that don't follow the zoom leave the
-/// list with the old heights until it draws each row again.
+/// Checks the effect of zooming to 125% halfway up the list. Each row grows
+/// by a quarter. Calling `remeasure()` requests fresh estimates for every
+/// row. Estimates in line units scale with the zoom and remain exact. Fixed
+/// estimates leave each row at its old height until it's drawn again.
 #[gpui::test]
 fn smooth_zoom(cx: &mut TestAppContext) {
     for (label, follows) in [("zoom-old-heights", false), ("zoom-line-units", true)] {
@@ -613,8 +617,8 @@ fn smooth_zoom(cx: &mut TestAppContext) {
     }
 }
 
-/// A short transcript, whose thumb is longer than the kit's minimum and so
-/// shows its size change.
+/// Uses a short transcript so the thumb exceeds GPUI Kit's minimum length
+/// and changes in its size are visible.
 #[gpui::test]
 fn smooth_short(cx: &mut TestAppContext) {
     let (plain, _) = run_transcript_of(cx, "short-baseline", 10, 1, true, None);
@@ -632,8 +636,9 @@ fn smooth_short(cx: &mut TestAppContext) {
     );
 }
 
-/// Estimates for every row: exact, off by up to 10% or 25% either way, or
-/// exact for fixed rows and off by up to 20% for prose.
+/// Compares exact estimates with estimates up to 10% or 25% too high or low.
+/// A third case uses exact heights for fixed rows and allows up to 20% error
+/// for prose.
 #[gpui::test]
 fn smooth_estimates(cx: &mut TestAppContext) {
     let (up, _) = run_transcript(

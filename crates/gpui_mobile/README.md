@@ -17,10 +17,10 @@ Implements the `gpui::Platform` trait for mobile targets, following the same arc
 
 ## Depending on it
 
-The package is `mhr-gpui-mobile`. Its library and its native library files are named
-`gpui_mobile`. It isn't published (`publish = false`), so an app takes it from git. It builds on this
-workspace's GPUI, `mhr-gpui` 0.2.0, so take `mhr-gpui` from the same repository and commit. The app
-and the platform then share one set of GPUI types.
+The Rust library and native library files use the name `gpui_mobile`. The package
+`mhr-gpui-mobile` is unpublished (`publish = false`) and depends on `mhr-gpui` 0.2.1 in this
+workspace. Use Git dependencies at the same commit for both packages so your app and the
+platform share the same GPUI types:
 
 ```toml
 [dependencies]
@@ -28,13 +28,12 @@ gpui = { git = "https://github.com/mesa-hills-research/gpui", rev = "<commit>", 
 gpui-mobile = { git = "https://github.com/mesa-hills-research/gpui", rev = "<commit>", package = "mhr-gpui-mobile" }
 ```
 
-An `mhr-gpui` from crates.io beside it, such as one that `mhr-gpui-kit` brings in, is a second GPUI
-with types that don't match. [Using the fork](../../docs/using.md#from-git-or-a-local-checkout)
-shows the `[patch.crates-io]` that points the published `mhr-` crates at one checkout. Native app
-entry points and build steps are demonstrated in `example/`.
+If another dependency like `mhr-gpui-kit` pulls in `mhr-gpui` from crates.io, you'll have two
+copies of GPUI with incompatible types. Use `[patch.crates-io]` to point the published `mhr-`
+crates at one checkout. See [Using the fork](../../docs/using.md#from-git-or-a-local-checkout).
 
-This platform is experimental. Mobile IME composition, accessibility, and the mobile lifecycle
-hooks are not complete.
+The `example/` directory shows the native app entry points and build steps. The platform is
+experimental. Support for mobile IME composition, accessibility, and lifecycle hooks is incomplete.
 
 Custom Android hosts should extend `dev.gpui.mobile.GpuiInputActivity` instead of
 `android.app.NativeActivity` to receive multistage IME composition through a

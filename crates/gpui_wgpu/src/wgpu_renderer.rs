@@ -2324,9 +2324,9 @@ impl WgpuHeadlessRenderer {
         Ok(Self::with_context(context, target_format))
     }
 
-    /// A renderer on a software (CPU) adapter, such as Mesa's lavapipe, even when the machine
-    /// has a GPU. Screenshot tests use it so that their images depend on the driver version
-    /// rather than on the GPU.
+    /// Creates a renderer on a software (CPU) adapter such as Mesa's lavapipe even when a GPU is
+    /// available. Screenshot tests use it to make the images depend on the driver version rather
+    /// than the GPU.
     pub fn new_software() -> anyhow::Result<Self> {
         let (context, target_format) = WgpuContext::new_headless_software()?;
         Ok(Self::with_context(context, target_format))

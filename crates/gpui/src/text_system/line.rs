@@ -548,9 +548,9 @@ impl WrappedLine {
     }
 }
 
-/// Colors that take the place of the decoration runs' colors for the glyphs in their byte
-/// ranges, which are sorted by start and don't overlap. The ranges count from the start of the
-/// text, and the line being painted starts at `line_start` in it.
+/// Glyph colors that override the decoration run colors. The ranges are sorted by start and
+/// don't overlap. Byte offsets count from the start of the text. The current line starts at
+/// `line_start`.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct GlyphColors<'a> {
     colors: &'a [(Range<usize>, Hsla)],
@@ -570,9 +570,9 @@ impl<'a> GlyphColors<'a> {
         }
     }
 
-    /// The color of the glyph at byte `index` of the line, when a range covers it. Glyphs in
-    /// byte order make this one forward sweep over the ranges. A glyph before the one looked up
-    /// last, as in right-to-left text, finds its range with a binary search.
+    /// Returns the override color for the glyph at byte `index` of the line if a range covers
+    /// it. Glyphs in byte order need one pass over the ranges. If the index moves backward, for
+    /// example in right-to-left text, use binary search.
     fn color_at(&mut self, index: usize) -> Option<Hsla> {
         let index = self.line_start + index;
         if index < self.last_index {
@@ -2183,8 +2183,8 @@ mod tests {
         }
     }
 
-    /// Random sets of ranges, some in order, some reversed, nested, empty or backward, resolve
-    /// to what painting each range in turn over the last would give.
+    /// Checks random ranges against the result of painting them in sequence. Cases include
+    /// ordered, reversed, nested, empty, and backward ranges.
     #[test]
     fn glyph_colors_resolve_like_ranges_painted_in_turn() {
         // A xorshift generator, so every run checks the same cases.
@@ -2289,7 +2289,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(forward, expected);
 
-        // Right-to-left glyphs, which come against byte order.
+        // Right-to-left glyphs run in reverse byte order.
         let mut glyph_colors = GlyphColors::new(&colors, 1);
         let mut backward = (0..8)
             .rev()

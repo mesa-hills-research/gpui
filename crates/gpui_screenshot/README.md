@@ -1,12 +1,13 @@
 # mhr-gpui-screenshot
 
-Golden-image tests for GPUI views. It renders windows headlessly on Linux, on Mesa's software
-Vulkan driver with bundled fonts, and compares them with PNGs committed beside your tests.
+The screenshot harness compares GPUI views with golden PNGs committed alongside your tests. It
+renders windows headlessly on Linux using bundled fonts and Mesa's lavapipe software Vulkan
+driver. On Debian and Ubuntu, install `mesa-vulkan-drivers`.
 
-It's a companion of [mhr-gpui](https://crates.io/crates/mhr-gpui), Mesa Hills Research's fork of
-[GPUI](https://www.gpui.rs), the GPU-accelerated UI framework of the [Zed](https://zed.dev) editor.
-Its version matches the `mhr-gpui` it pins. Tests need Mesa's lavapipe, which is
-`mesa-vulkan-drivers` on Debian and Ubuntu. Keep the library name `gpui_screenshot`:
+[GPUI](https://www.gpui.rs) is the GPU-accelerated UI framework behind the [Zed](https://zed.dev)
+editor. Mesa Hills Research publishes its fork as [mhr-gpui](https://crates.io/crates/mhr-gpui).
+The screenshot harness pins the matching version of `mhr-gpui`. Add the harness as a
+dev-dependency under its library name `gpui_screenshot`:
 
 ```toml
 [dev-dependencies]
@@ -14,7 +15,7 @@ gpui_screenshot = { package = "mhr-gpui-screenshot", version = "0.2" }
 ```
 
 ```rust
-use gpui::{px, size};
+use gpui::{AppContext as _, px, size};
 
 #[test]
 fn badge() {
@@ -28,8 +29,8 @@ fn badge() {
 
 `UPDATE_GOLDENS=1 cargo test` writes the goldens that are missing or changed.
 [docs/screenshots.md](https://github.com/mesa-hills-research/gpui/blob/main/docs/screenshots.md)
-covers writing the tests, reviewing failures and running them on a remote machine.
+covers writing the tests, reviewing failures, and running them on a remote machine.
 
-The source is in [mesa-hills-research/gpui](https://github.com/mesa-hills-research/gpui). The code
-is Apache-2.0. Roboto is under the SIL Open Font License and DejaVu Sans Mono under the Bitstream
-Vera license, both in `fonts/`.
+The [source](https://github.com/mesa-hills-research/gpui) uses the Apache-2.0 license. The `fonts/`
+directory includes the SIL Open Font License for Roboto and the Bitstream Vera license for
+DejaVu Sans Mono.

@@ -2,36 +2,38 @@
 
 ## What runs here
 
-- `cargo check --workspace` covers every library, and `cargo clippy --workspace --all-targets` adds
-  the tests and examples.
-- `cargo test --workspace --tests` runs the tests of every crate, those of the gpui crates and the
-  mobile crate included. `mhr-gpui-macos` has tests only on a Mac.
-- `cargo test -p mhr-gpui-screenshot` runs the screenshot harness's tests and its goldens of
-  plain GPUI elements, on Linux.
-- CI runs clippy and all of those tests on Linux, Windows and macOS.
-  [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) has the commands.
-- The suite of the [GPUI Kit fork](https://github.com/mesa-hills-research/gpui_kit), about 2,650
-  tests, exercises the gpui crates through GPUI Kit. Run it from a checkout of the kit whose
-  `[patch.crates-io]` points at this one.
+- `cargo check --workspace` checks every library. `cargo clippy --workspace --all-targets` also
+  checks the tests and examples.
+- `cargo test --workspace --tests` runs tests for every crate, including GPUI and the mobile
+  platform. The `mhr-gpui-macos` tests run only on a Mac.
+- On Linux, `cargo test -p mhr-gpui-screenshot` runs the screenshot harness tests and compares
+  screenshots of plain GPUI elements with golden images.
 
-The tests of some crates include IBM Plex Sans and Lilex from `assets/fonts` at the root, under the
-SIL Open Font License that sits beside them. No published crate holds them. The release tooling
-leaves out every crate's `[dev-dependencies]`, so the crates whose tests need some have them again.
-`mhr-gpui`'s examples build too. They use `mhr-gpui-platform` and `mhr-reqwest-client` as
-dev-dependencies, by path without a version, so the published `mhr-gpui` leaves them out. A web
-build of the examples would need five more of Zed's fonts than `assets/fonts` holds. The two
-benchmarks of `mhr-gpui-platform`, behind `bench-support`, still don't build because they use
-`criterion` and `bench_metrics`.
+CI runs Clippy and the workspace tests on Linux, Windows, and macOS. The Linux run includes the
+screenshot harness tests. See [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) for the
+commands.
+
+The [GPUI Kit fork](https://github.com/mesa-hills-research/gpui_kit) also exercises the GPUI
+crates through about 2,650 tests. To run them, check out the fork and point its
+`[patch.crates-io]` entries at this checkout.
+
+Some tests include IBM Plex Sans and Lilex from `assets/fonts` at the workspace root. The SIL
+Open Font License files are next to the fonts. No published crate includes these fonts.
+
+The `mhr-gpui` examples use `mhr-gpui-platform` and `mhr-reqwest-client` as dev-dependencies
+with paths but no versions. Cargo omits both from the published `mhr-gpui` manifest.
+
+A web build of the examples would need five more fonts from Zed than `assets/fonts` contains.
+The two `mhr-gpui-platform` benchmarks behind `bench-support` still don't build because they
+depend on `criterion` and `bench_metrics`.
 
 ## Headless screenshots on Linux
 
-GPUI's test platform can render windows for real and read the pixels back.
-`HeadlessAppContext::with_platform` takes a renderer factory, and
-`gpui_platform::current_headless_renderer()` returns a `WgpuHeadlessRenderer` on Linux (Metal on
-macOS). It needs no GPU: Mesa's lavapipe, the CPU Vulkan driver in `mesa-vulkan-drivers`, is
-enough.
+GPUI's test platform can render windows and read back the pixels. Pass a renderer factory to
+`HeadlessAppContext::with_platform`. The `gpui_platform::current_headless_renderer()` factory
+returns a `WgpuHeadlessRenderer` on Linux and a Metal renderer on macOS.
 
-With `mhr-gpui`, `mhr-gpui-platform` and `mhr-gpui-wgpu` built with their `test-support` feature:
+Enable `test-support` on `mhr-gpui`, `mhr-gpui-platform`, and `mhr-gpui-wgpu`:
 
 ```rust
 let text_system = Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans"));
@@ -44,15 +46,14 @@ let image = cx.capture_screenshot(window.into())?; // an image::RgbaImage
 image.save("screenshot.png")?;
 ```
 
-On a machine without a GPU, wgpu draws through lavapipe on Vulkan. The test platform renders at
-scale 2, so a 240×100 window comes back as a 480×200 image, and repeated runs give the same
-pixels. EGL may log "DRI2: failed to load driver" while wgpu probes its GL backend, which leaves
-the Vulkan renderer unaffected.
+On Linux without a GPU, wgpu uses Mesa's lavapipe CPU Vulkan driver from `mesa-vulkan-drivers`.
+The test platform renders at scale 2, so the 240×100 window produces a 480×200 image. Repeated
+runs give the same pixels. EGL may log "DRI2: failed to load driver" when wgpu probes its GL
+backend. This doesn't affect Vulkan rendering.
 
-This reaches further than desktop: Android draws through the same wgpu renderer core and the
-same cosmic-text system, so screenshot tests on Linux cover Android's rendering and text. They
-leave out its platform code: touch, IME, surfaces and the lifecycle.
+Android uses the same wgpu renderer core and cosmic-text system, so these tests also cover
+rendering and text on Android. They don't exercise Android's touch, IME, surface, or lifecycle code.
 
-`mhr-gpui-screenshot` builds golden-image tests on this, with bundled fonts and the software
-adapter even where a GPU is present. [screenshots.md](screenshots.md) covers writing the tests and
-updating their goldens.
+`mhr-gpui-screenshot` uses this API for golden-image tests. It bundles fonts and selects the
+software adapter even when a GPU is available. See [screenshots.md](screenshots.md) for how to
+write tests and update goldens.

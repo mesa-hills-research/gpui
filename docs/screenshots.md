@@ -1,24 +1,25 @@
 # Screenshot tests
 
-`mhr-gpui-screenshot` (`crates/gpui_screenshot`, library `gpui_screenshot`) renders GPUI views
-headlessly on Linux and compares them with golden PNGs committed beside the tests. It catches
-what state assertions miss: an icon that stopped drawing, text the same color as its background,
-a border one pixel off.
+`mhr-gpui-screenshot` renders GPUI views headlessly on Linux and compares them with golden PNGs
+committed alongside the tests. It catches problems that state assertions miss. An icon can
+disappear, text can match its background color, and a border can shift by one pixel.
+
+The crate lives in `crates/gpui_screenshot`. Its library name is `gpui_screenshot`.
 
 ## What it covers
 
-The tests run GPUI's real renderer: the wgpu renderer core and its shaders, the sprite atlas,
-and text laid out by cosmic-text and rasterized by swash. Android draws through the same renderer
-core and text system, so the goldens stand for Android's rendering and text as well as Linux's.
+The tests use GPUI's wgpu renderer core, shaders, and sprite atlas. They lay out text with
+cosmic-text and rasterize it with swash. Linux and Android share this renderer and text system,
+so the goldens cover rendering and text on both platforms.
 
-They stop at the renderer. iOS draws with Metal and lays out text with CoreText, and Android's
-platform code (touch, IME, surfaces, the app lifecycle) needs a device or an emulator. The images
-come from Mesa's software Vulkan driver, so they show what GPUI asks for, which a phone's GPU
-can round differently at anti-aliased edges.
+The tests stop at the renderer. To test touch, IME, surfaces, and the app lifecycle on Android,
+you need a device or emulator. The goldens show what GPUI asks Mesa's software Vulkan driver to
+draw. A phone's GPU may round pixels differently at anti-aliased edges. The tests don't cover iOS
+rendering. iOS uses Metal for drawing and CoreText for layout.
 
 ## Writing a test
 
-Add the crate as a dev-dependency, with its library name:
+Add the crate as a dev-dependency under its library name:
 
 ```toml
 [dev-dependencies]
@@ -42,36 +43,36 @@ fn badge() {
 }
 ```
 
-`goldens!()` is the `tests/screenshots` folder of the crate it's used in, and `badge` is
-`tests/screenshots/badge.png`. Names can have subfolders (`menu/dark`) and suffixes such as
-`badge@3x`.
+`goldens!()` looks in the calling crate's `tests/screenshots` directory. The golden for `badge`
+is `tests/screenshots/badge.png`. Names can include subdirectories (`menu/dark`) and suffixes
+(`badge@3x`).
 
 - `render_element` takes a closure that returns any element.
-- `open_window` keeps the window open, so a test can change state, dispatch events and capture
-  again. `ScreenshotApp` dereferences to GPUI's `HeadlessAppContext` for that.
-- `open_window_with` opens the window through a library's own function, such as
-  `gpui_kit::open_window`, which wraps the view in GPUI Kit's `Root`.
-- `with_assets` gives the app an asset source, for icons and images.
-- `add_fonts` adds fonts beyond the bundled ones, for CJK or emoji text.
+- `open_window` keeps the window open between captures. `ScreenshotApp` dereferences to GPUI's
+  `HeadlessAppContext` so you can change state and dispatch events before the next capture.
+- `open_window_with` lets you use a library's own function to open the window. For example,
+  `gpui_kit::open_window` wraps the view in GPUI Kit's `Root`.
+- `with_assets` sets the asset source for icons and images.
+- `add_fonts` loads additional fonts for text like CJK or emoji.
 
-GPUI Kit's tests in [the GPUI Kit fork](https://github.com/mesa-hills-research/gpui_kit),
-`crates/kit/tests/screenshots.rs`, show the whole pattern:
-GPUI Kit initialized, light and dark themes, typing into an input with
-`gpui_kit::test::TestWindowExt`, and keyboard navigation in a list and a menu.
+For examples, see `crates/kit/tests/screenshots.rs` in the
+[GPUI Kit fork](https://github.com/mesa-hills-research/gpui_kit). The tests show how to initialize
+GPUI Kit, use light and dark themes, type into an input with `gpui_kit::test::TestWindowExt`, and
+navigate a list and a menu with the keyboard.
 
-Windows open active, so focused inputs draw their caret. Each window covers a whole number of
-device pixels, as a device's surface does. A size that doesn't come out even at the scale factor
-is nudged: 108 logical pixels at 2.625 become 284 device pixels.
+Windows open active, so focused inputs draw their caret. The harness rounds window dimensions to
+whole device pixels to match a device's surface. At scale 2.625, 108 logical pixels round to 284
+device pixels.
 
 ## Reviewing and updating goldens
 
-`cargo test` compares every screenshot with its golden. When one differs, or has no golden yet,
-the test fails and writes two images to `failures/`, a folder beside the goldens that git
-ignores:
+`cargo test` compares every screenshot with its golden. A missing golden or a mismatch fails the
+test. The harness writes `<name>.actual.png` to `failures/` alongside the goldens. Git ignores
+this directory.
 
-- `<name>.actual.png`, the screenshot
-- `<name>.diff.png`, the golden faded to gray, with changed pixels in red (amber for changes
-  within the tolerance)
+If the golden exists and has the same dimensions as the screenshot, the harness also writes
+`<name>.diff.png`. It fades the golden to gray and marks changed pixels in red. Changes within
+the channel tolerance appear in amber.
 
 ```text
 screenshot `buttons` differs from its golden …/crates/kit/tests/screenshots/buttons.png
@@ -82,33 +83,33 @@ screenshot `buttons` differs from its golden …/crates/kit/tests/screenshots/bu
   diff:   …/crates/kit/tests/screenshots/failures/buttons.diff.png (red: over the tolerance, amber: within it)
 ```
 
-When the change is intended, rerun with `UPDATE_GOLDENS=1`. Goldens that are missing or differ
-are rewritten, and goldens that still match are left alone, so the commit shows only what
-changed. Look at the new images before committing them.
+Each golden stores the adapter and driver in a PNG text chunk. The failure message shows them
+alongside the adapter and driver from the current run.
 
-Each golden records the adapter and driver that drew it in a PNG text chunk, which the failure
-message prints next to the current run's.
+If you intended the change, rerun with `UPDATE_GOLDENS=1`. The harness writes only missing or
+mismatched goldens, so the commit shows only what changed. Review the new images before you
+commit them.
 
 ## On a remote build machine
 
-When the tests run on a machine whose files don't come back, such as a CI runner or a remote
-build machine, `PRINT_SCREENSHOTS=1` also prints every image the harness writes, goldens and
-failures alike, as one line on standard output:
+If you can retrieve logs but not files from a CI runner or remote build machine, set
+`PRINT_SCREENSHOTS=1`. The harness also prints each golden or failure image it writes on a
+single line of standard output:
 
 ```text
 GPUI-SCREENSHOT <sha256> crates/kit/tests/screenshots/buttons.png <base64 PNG>
 ```
 
-The path is relative to the workspace root, the nearest folder with a `Cargo.lock`.
-`script/screenshots-from-log` writes the files back into a local checkout and checks each
-against its hash. Cargo's `--config 'env.NAME="value"'` sets the variables for the tests, which
-works wherever cargo's arguments get through:
+Paths are relative to the workspace root (the nearest directory containing `Cargo.lock`).
+`script/screenshots-from-log` checks each file against its hash and restores it in a local
+checkout. If you can pass arguments to Cargo, use `--config 'env.NAME="value"'` to set the
+test environment variables:
 
 ```sh
-# On the remote machine, in a checkout of the GPUI Kit fork, with standard output saved as run.log
-cargo test -p gpui-kit --features test-support --test screenshots \
+# Run in the remote GPUI Kit checkout. Save standard output to run.log.
+cargo test -p mhr-gpui-kit --features test-support --test screenshots \
   --config 'env.UPDATE_GOLDENS="1"' --config 'env.PRINT_SCREENSHOTS="1"'
-# Locally, in this checkout
+# Run in the local GPUI checkout.
 script/screenshots-from-log -C ../gpui_kit run.log
 ```
 
@@ -116,24 +117,24 @@ script/screenshots-from-log -C ../gpui_kit run.log
 
 | Source of variation | What the harness does |
 |---|---|
-| GPU and driver | `WgpuHeadlessRenderer::new_software` takes a CPU adapter, Mesa's lavapipe, even on a machine with a GPU |
-| Fonts | The text system starts empty and loads only the bundled fonts: Roboto Regular, Medium and Bold, and DejaVu Sans Mono. `.SystemUIFont` is Roboto, as on Android |
+| GPU and driver | `WgpuHeadlessRenderer::new_software` uses Mesa's lavapipe CPU adapter even when a GPU is available |
+| Fonts | The text system starts empty and loads only DejaVu Sans Mono and Roboto (Regular, Medium, and Bold). `.SystemUIFont` is Roboto as on Android |
 | Scale | Every window has an explicit scale factor and covers whole device pixels |
-| Time | GPUI's test scheduler runs the app, and its clock moves only when a test advances it, so timers such as the caret's blink never fire on their own |
-| Animations | `App::set_reduce_motion(true)` shows each animation in its final state |
+| Time | GPUI's test scheduler runs the app. Timers for events like caret blinks fire only when a test advances the clock |
+| Animations | `App::set_reduce_motion(true)` holds one-shot animations at the end and repeating animations at the start |
 | Task order | The scheduler's seed is fixed. Setting `SEED` changes it |
 | Layout feedback | Two frames are drawn before each capture, so a list scrolled to its selection has settled |
-| Text rendering | Text is anti-aliased in grayscale. `ZED_FONTS_GAMMA` and the two `ZED_FONTS_*_ENHANCED_CONTRAST` variables change it, and a failure message names them when they're set |
+| Text rendering | Text uses grayscale anti-aliasing. `ZED_FONTS_GAMMA` and the two `ZED_FONTS_*_ENHANCED_CONTRAST` variables affect rendering. Failure messages list them when set |
 
 The images then depend on the Mesa and LLVM versions and on the CPU features llvmpipe compiles
 for (the "256 bits" in the adapter name is AVX2).
 
 ## Tolerance
 
-Matches are exact by default, which holds while the goldens and the test run share a Mesa
-version and CPU class. A test that has to pass on other machines, such as a CI image with an
-older Mesa or a CPU without AVX2, may see anti-aliased edges and glyphs move by a few levels.
-`Tolerance` allows that:
+The default comparison requires an exact match. This works when you run tests with the same
+Mesa version and CPU class used to generate the goldens. On other machines, channel values at
+anti-aliased edges and glyphs may vary by a few levels. Use `Tolerance` if your tests must also
+pass on a CI image with an older Mesa version or a CPU without AVX2:
 
 ```rust
 use gpui_screenshot::Tolerance;
@@ -143,37 +144,40 @@ goldens!()
     .assert("buttons", &shot);
 ```
 
-`channel(3)` lets every channel of every pixel differ by 3 out of 255, and `pixels(10)` lets 10
-pixels differ by more. Keep tolerances small: a one-pixel shift changes channels by far more than
-3, and a misplaced element changes far more than 10 pixels. Regenerating the goldens on the
-machine that checks them is usually the better fix.
+`channel(3)` allows a difference of up to 3 out of 255 in each channel of every pixel.
+`pixels(10)` lets up to 10 pixels exceed that limit. Keep both tolerances small. A one-pixel
+shift changes channel values by far more than 3, and a misplaced element changes far more than
+10 pixels. It's usually better to regenerate the goldens on the machine that checks them.
 
 ## Requirements
 
-Linux with Mesa's lavapipe and the Vulkan loader (`mesa-vulkan-drivers` and `libvulkan1` on
-Debian and Ubuntu). Neither a display nor a GPU is needed. Without a software adapter,
+On Linux, install Mesa's lavapipe and the Vulkan loader (`mesa-vulkan-drivers` and `libvulkan1`
+on Debian and Ubuntu). You don't need a display or GPU. If a software adapter is missing,
 `ScreenshotApp::new` returns an error that says what to install.
 
 ## The fonts
 
-`crates/gpui_screenshot/fonts` holds Roboto 3.016 from the Android build of
-[googlefonts/roboto-3-classic](https://github.com/googlefonts/roboto-3-classic) (SIL Open Font
-License 1.1) and DejaVu Sans Mono 2.37 (Bitstream Vera license, DejaVu changes in the public
-domain), each with its license. A weight between the bundled ones resolves to the nearest
-bundled weight, so semibold (600) text is drawn in Bold. Text in a family that isn't loaded
-panics, as GPUI does with a missing font.
+`crates/gpui_screenshot/fonts` contains two fonts and their licenses:
 
-The variable-font tests add Figtree 2.002 from
-[google/fonts](https://github.com/google/fonts/tree/main/ofl/figtree) (SIL Open Font License
-1.1), a variable font with an upright and an italic file, kept with its license in
-`crates/gpui_screenshot/tests/fonts`.
+- Roboto 3.016 from the Android build of
+  [googlefonts/roboto-3-classic](https://github.com/googlefonts/roboto-3-classic) uses the SIL
+  Open Font License 1.1.
+- DejaVu Sans Mono 2.37 uses the Bitstream Vera license. The DejaVu changes are in the public
+  domain.
+
+An intermediate weight resolves to the nearest bundled weight, so semibold (600) text appears
+in Bold. GPUI panics if the requested font family isn't loaded.
+
+The variable-font tests also use Figtree 2.002 from
+[google/fonts](https://github.com/google/fonts/tree/main/ofl/figtree). The upright and italic
+files and the SIL Open Font License 1.1 are in `crates/gpui_screenshot/tests/fonts`.
 
 ## Changes to the gpui crates
 
-The harness needs two additions, both behind the `test-support` feature:
+The harness needs two additions behind the `test-support` feature:
 
-- `HeadlessAppContext::simulate_window_scale_factor_change` in `mhr-gpui`, as
-  `TestAppContext` already has, since headless windows open at scale 2
-- `WgpuHeadlessRenderer::new_software` and `WgpuHeadlessRenderer::adapter_info` in
-  `mhr-gpui-wgpu`. The software renderer shares one device per process, like `new`, and keeps it
-  apart from `new`'s.
+- Headless windows open at scale 2. In `mhr-gpui`, `HeadlessAppContext` now supports
+  `simulate_window_scale_factor_change` just as `TestAppContext` does.
+- In `mhr-gpui-wgpu`, `WgpuHeadlessRenderer` provides `new_software` and `adapter_info`.
+  Software renderers share one device per process. That device is separate from the one shared
+  by renderers created with `new`.

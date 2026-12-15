@@ -292,10 +292,10 @@ impl TextSystem {
         names
     }
 
-    /// Whether a font family of this name is available, among the platform's fonts and the ones
-    /// registered with [`Self::add_fonts`]. The name is matched the way a [`Font`]'s family is,
-    /// exactly on Linux and without regard to case on Windows. On Linux, Windows and macOS this
-    /// looks the one family up, which costs far less than [`Self::all_font_names`].
+    /// Returns whether the platform or [`Self::add_fonts`] provides a family with this name.
+    /// Matching follows [`Font`] family lookup. Linux requires an exact match and Windows
+    /// ignores case. On Linux, Windows, and macOS looking up one family costs far less than
+    /// calling [`Self::all_font_names`].
     pub fn has_font_family(&self, name: &str) -> bool {
         self.platform_text_system.has_font_family(name)
     }
@@ -592,9 +592,9 @@ impl TextSystem {
             .rasterize_glyph(params, raster_bounds)
     }
 
-    /// Where the ink of a glyph lands when it is painted at `font_size` on a display of
-    /// `scale_factor`. See [`Window::glyph_ink_bounds`](crate::Window::glyph_ink_bounds), which
-    /// keeps the rasterizing on the thread the window paints on, as some platforms need.
+    /// Returns the bounds of a glyph's ink at `font_size` and `scale_factor`. Use
+    /// [`Window::glyph_ink_bounds`](crate::Window::glyph_ink_bounds) to keep rasterization on
+    /// the window's paint thread as some platforms require.
     pub(crate) fn glyph_ink_bounds(
         &self,
         font_id: FontId,
@@ -633,8 +633,8 @@ impl TextSystem {
         Ok(bounds)
     }
 
-    /// The height of a capital letter of `font_id` as painted at `font_size` and `scale_factor`:
-    /// the ink of its "H", or its cap height when it has no "H" with ink.
+    /// Returns the painted cap height for `font_id` at `font_size` and `scale_factor`. Measures
+    /// the ink of “H” or uses the font's cap height if “H” is absent or has no ink.
     pub(crate) fn painted_cap_height(
         &self,
         font_id: FontId,
@@ -669,9 +669,9 @@ impl TextSystem {
     }
 }
 
-/// The bounds of the ink in a rasterized glyph of size `raster`, in device pixels from its top left
-/// corner, with edges to a fraction of a pixel. A glyph has one byte of coverage per pixel, or
-/// four for color, whose last is alpha. `None` when nothing is covered.
+/// Returns the ink bounds in fractional device pixels from the top left of a glyph raster of
+/// size `raster`. Each pixel has one byte of coverage or four color bytes with alpha last.
+/// Returns `None` if no pixel is covered.
 fn coverage_bounds(pixels: &[u8], raster: Size<DevicePixels>) -> Option<Bounds<f32>> {
     let (width, height) = (
         raster.width.0.max(0) as usize,
@@ -705,9 +705,9 @@ fn coverage_bounds(pixels: &[u8], raster: Size<DevicePixels>) -> Option<Bounds<f
     })
 }
 
-/// Where the ink of a profile of rows (or columns) starts, to a fraction of a pixel. It is the
-/// first solid row less the coverage of the faint ones before it, so an edge 0.3 into a pixel,
-/// which covers 0.7 of it, comes out at 0.3.
+/// Estimates the leading ink edge in a row or column profile to a fraction of a pixel. Subtract
+/// the coverage of faint rows before the first solid row from that row's position. For example,
+/// 0.7 coverage puts the edge 0.3 pixels into the row.
 fn leading_edge(profile: &[f32]) -> Option<f32> {
     const SOLID: f32 = 0.75;
     const FAINT: f32 = 0.04;
@@ -1704,8 +1704,8 @@ mod glyph_ink_tests {
 
     #[test]
     fn ink_edges_fall_where_partial_rows_put_them() {
-        // A 3 × 4 glyph raster whose top row is 0.2 covered and whose right column is half
-        // covered, placed 1 right of the origin and 4 above the baseline, at scale 2.
+        // At scale 2, place a 3 × 4 raster one pixel right of the origin and four above the
+        // baseline. Ink covers 20% of the top row and half the right column.
         #[rustfmt::skip]
         let pixels = vec![
             51, 51, 25,

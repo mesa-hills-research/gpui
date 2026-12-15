@@ -2,8 +2,8 @@ use collections::HashMap;
 use gpui::{KeybindingKeystroke, Keystroke, PlatformKeyboardMapper};
 use xkbcommon::xkb::{self, Keycode};
 
-/// The keys of a US keyboard that carry two symbols, and the extra key of an ISO keyboard, as
-/// xkb keycodes (the evdev code plus 8).
+/// XKB keycodes for the two-symbol keys on a US keyboard and the extra key on an ISO keyboard.
+/// Each code is the evdev code plus 8.
 const SYMBOL_KEYCODES: [u32; 22] = [
     49, // `
     10, 11, 12, 13, 14, 15, 16, 17, 18, 19, // 1 to 0
@@ -14,11 +14,12 @@ const SYMBOL_KEYCODES: [u32; 22] = [
     94, // the key left of Z on an ISO keyboard
 ];
 
-/// Reads a binding's symbol keys the way the active xkb layout types them, so `ctrl-shift-7` is
-/// Ctrl+/ on a German layout, where Shift+7 types `/`.
+/// Maps the symbol keys in a binding to the active XKB layout. For example, Shift+7 types `/`
+/// on a German keyboard, so `ctrl-shift-7` means Ctrl+/.
 ///
-/// `Keystroke::should_match` reads Shift on a symbol key as a US keyboard types it. A binding
-/// that reading already gets right stays as written, so a US layout changes nothing.
+/// The default mapping in `Keystroke::should_match` assumes a US keyboard. Keep the binding as
+/// written when that mapping already gives the right symbol. A US layout therefore needs no
+/// changes.
 pub(crate) struct LinuxKeyboardMapper {
     /// What each symbol key types alone and with Shift.
     keys: Vec<(String, String)>,
@@ -28,8 +29,8 @@ impl LinuxKeyboardMapper {
     pub(crate) fn new(state: &xkb::State) -> Self {
         let keymap = state.get_keymap();
         let layout = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
-        // A key counts when it types one ASCII symbol or digit at both levels. Some layouts put
-        // letters on these keys (`m` on a French one), and a letter keeps its Shift modifier.
+        // Both levels must produce one ASCII symbol or digit. Some layouts put letters on these
+        // keys (for example, `m` on a French keyboard). Letters keep the Shift modifier.
         let types = |keycode: u32, level: u32| {
             let [keysym] = keymap.key_get_syms_by_level(Keycode::new(keycode), layout, level)
             else {
@@ -141,8 +142,8 @@ mod tests {
 
     #[test]
     fn test_a_binding_matches_what_the_layout_sends_for_its_shifted_symbol() {
-        // The layout, the key a binding names, the key Ctrl+Shift+<that key> presses, and the
-        // symbol the binding reads as.
+        // The layout, the key in the binding, the key pressed with Ctrl+Shift, and the
+        // resulting symbol.
         for (layout, key, keycode, symbol) in [
             ("de", "7", 16, "/"),
             ("de", "<", 94, ">"),

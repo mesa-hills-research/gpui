@@ -115,7 +115,7 @@ impl Pair {
         }
     }
 
-    /// With the bundled fonts alone, where most scripts have no font.
+    /// Uses only the bundled fonts. Most scripts lack a font in this set.
     #[cfg(target_os = "linux")]
     fn bundled() -> Self {
         let platform = Arc::new(CosmicTextSystem::new_without_system_fonts(SANS_FAMILY));
@@ -123,7 +123,7 @@ impl Pair {
         Self::new(platform)
     }
 
-    /// With the fonts of the machine as well, which have glyphs for more of the samples.
+    /// Adds system fonts to cover more of the samples.
     fn with_system_fonts() -> Self {
         #[cfg(target_os = "linux")]
         let platform: Arc<dyn PlatformTextSystem> = Arc::new(CosmicTextSystem::new(SANS_FAMILY));
@@ -135,8 +135,8 @@ impl Pair {
         Self::new(platform)
     }
 
-    /// Whether the text system lays out long lines in segments. If it doesn't, a test has nothing
-    /// to compare and says so.
+    /// Returns whether the text system lays out long lines in segments. Otherwise the test
+    /// reports that there's nothing to compare.
     fn segments(&self) -> bool {
         let segments = self.segmented.shapes_words_independently();
         if !segments {
@@ -145,8 +145,8 @@ impl Pair {
         segments
     }
 
-    /// The proportional families the tests lay text out in, which are the bundled one and those
-    /// of `SYSTEM_FAMILIES` that the machine has.
+    /// Returns the proportional families used for layout tests. They include the bundled family
+    /// and the installed families from `SYSTEM_FAMILIES`.
     fn families(&self) -> Vec<&'static str> {
         [SANS_FAMILY]
             .into_iter()
@@ -184,8 +184,9 @@ fn advance_tolerance(width: Pixels) -> f32 {
 /// A position can differ by this part of its distance from the start of the line.
 const RELATIVE_TOLERANCE: f32 = 3e-5;
 
-/// The vertical position of a glyph differs by float noise between a layout and the same text in
-/// segments, a few millionths of a pixel, where a different baseline would differ by much more.
+/// The tolerance for vertical glyph positions. Rounding can shift a glyph by a few millionths
+/// of a pixel between whole and segmented layouts. A baseline change would shift it much
+/// farther.
 const Y_TOLERANCE: f32 = 1e-4;
 
 fn compare(whole: &LineLayout, segmented: &LineLayout, context: &str) -> Difference {
@@ -263,8 +264,8 @@ fn text_runs(text: &str, fonts: &[Font], step: usize) -> Vec<TextRun> {
     runs
 }
 
-/// Lays out `text` with both systems and checks that the layouts match. Returns the lengths of
-/// the segments shaped, which is empty if the line was shaped whole.
+/// Lays out `text` with both systems and checks that the layouts match. Returns the segment
+/// lengths or an empty vector if the line was shaped whole.
 fn check(pair: &Pair, text: &str, runs: &[TextRun], context: &str) -> Vec<usize> {
     let whole = fresh(&pair.whole).layout_line(text, px(15.), runs, None);
     let segmented = fresh(&pair.segmented).layout_line(text, px(15.), runs, None);
@@ -481,7 +482,7 @@ fn run_all(pair: &Pair, system: &str) {
                 assert_eq!(!segments.is_empty(), *segmentable, "{context}");
             });
         }
-        // The text cut off at different places, as when it is typed.
+        // Try different prefixes to simulate typing.
         for len in [1500, 3000, text.len() - 1] {
             let mut end = len.min(text.len());
             while !text.is_char_boundary(end) {
@@ -511,8 +512,8 @@ fn a_line_in_segments_has_the_layout_of_the_whole_line_with_system_fonts() {
     }
 }
 
-/// Words that start with the capitals that kern against a space in many fonts, such as A, T, V, W
-/// and Y in Arial and Times New Roman, so that every place to cut the line is before one.
+/// Start every word with a capital that many fonts kern against a space. Examples include A, T,
+/// V, W, and Y in Arial and Times New Roman. Every split then falls before such a letter.
 fn kerning_text(len: usize) -> String {
     const WORDS: [&str; 28] = [
         "Avenue", "Tower", "Valley", "Water", "Yacht", "Atlas", "Title", "Vase", "Wasp", "Yarn",
@@ -560,8 +561,8 @@ fn kerning_next_to_a_space_does_not_move_a_segment() {
     assert_eq!(failures, 0, "{failures} layouts differ");
 }
 
-/// Where a line wraps, as the number of glyphs before each wrap. A boundary names its run, and
-/// which run a glyph is in depends on how the text system splits runs.
+/// Returns the number of glyphs before each wrap. A boundary identifies a run, but the run
+/// containing a given glyph depends on how the text system splits runs.
 fn wrap_points(line: &WrappedLine) -> Vec<usize> {
     let runs = &line.unwrapped_layout.runs;
     line.wrap_boundaries

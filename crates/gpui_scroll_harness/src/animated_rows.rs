@@ -1,6 +1,7 @@
-//! The frame cost of one animating row in a list of 1,000 mixed rows, with the rows as elements
-//! of the view that has the list, as cached views of the heights an app could know, and as cached
-//! views of measured height. It prints the times of frames in a release build:
+//! Measures frame times as one row animates in a list of about 1,000
+//! mixed rows. Compare rows drawn as elements of the enclosing view,
+//! cached views with heights known to the app, and cached views with
+//! measured heights. Run a release build to print the times:
 //!
 //! ```sh
 //! cargo test -p mhr-gpui-scroll-harness --release animated_rows -- --ignored --nocapture
@@ -37,7 +38,7 @@ impl Render for RowView {
         self.renders.set(self.renders.get() + 1);
         let element = render_row(&self.row, self.ix);
         if self.animating {
-            // The spinner of the row, which changes every frame.
+            // The row's spinner changes every frame.
             div().relative().child(element).child(
                 div()
                     .absolute()
@@ -55,7 +56,8 @@ impl Render for RowView {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
-    /// Rows are elements of the list's owner, which the animation redraws.
+    /// The animation redraws the view containing the list and its row
+    /// elements.
     Plain,
     /// Rows are cached views of the exact heights an app could know.
     CachedFixed,
@@ -124,7 +126,8 @@ impl Render for Transcript {
     }
 }
 
-/// The row to start at that has the most rows in `viewport`, and how many that is.
+/// Returns the starting row that fits the most rows in `viewport` and the
+/// number of rows that fit.
 fn busiest(heights: &[f32], viewport: f32) -> (usize, usize) {
     let mut best = (0, 0);
     for start in 0..heights.len() {
@@ -198,7 +201,8 @@ fn run(
     let views: Vec<Entity<RowView>> = app.update(|cx| window.read(cx).unwrap().views.clone());
     let animating = views[animating_ix].clone();
 
-    // In test mode the update's effect flush draws the window, so the update is the frame.
+    // Test mode draws the window when flushing the update's effects.
+    // Timing the update measures the frame.
     let step = |app: &mut ScreenshotApp, n: usize| -> f64 {
         let started = Instant::now();
         match mode {

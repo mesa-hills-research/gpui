@@ -3,10 +3,10 @@
 GPUI is a hybrid immediate and retained mode, GPU accelerated, UI framework
 for Rust, designed to support a wide variety of applications.
 
-`mhr-gpui` is Mesa Hills Research's fork of the GPUI of the [Zed](https://zed.dev) editor,
-published from [mesa-hills-research/gpui](https://github.com/mesa-hills-research/gpui), whose
-README lists what the fork changes. Its crates keep GPUI's library names, so code still imports
-`gpui` and `gpui_platform`.
+Mesa Hills Research publishes its fork of [Zed](https://zed.dev)'s GPUI as `mhr-gpui` from
+[mesa-hills-research/gpui](https://github.com/mesa-hills-research/gpui). The repository's README
+lists the changes. The crates keep GPUI's library names, so you can still import `gpui` and
+`gpui_platform`.
 
 ## Getting Started
 

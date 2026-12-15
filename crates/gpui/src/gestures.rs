@@ -1016,7 +1016,7 @@ fn scroll_event(
     }
 }
 
-/// A step of the fling after a finger's swipe, which coasts.
+/// A step of inertial scrolling after a swipe.
 fn coast_event(
     position: Point<Pixels>,
     delta: Point<Pixels>,

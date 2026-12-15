@@ -10,8 +10,8 @@ use crate::{
     output::{self, PRINT_VAR, UPDATE_VAR},
 };
 
-/// Environment variables that change what a screenshot looks like: the first three how GPUI
-/// rasterizes text, `SEED` the order the test scheduler runs tasks in.
+/// Environment variables that affect rendering. The first three control text rasterization.
+/// `SEED` determines the order in which the test scheduler runs tasks.
 const RENDERING_VARS: [&str; 4] = [
     "ZED_FONTS_GAMMA",
     "ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST",
@@ -19,7 +19,7 @@ const RENDERING_VARS: [&str; 4] = [
     "SEED",
 ];
 
-/// The goldens in `tests/screenshots` of the crate the macro is used in.
+/// Returns the goldens in the calling crate's `tests/screenshots` directory.
 #[macro_export]
 macro_rules! goldens {
     () => {
@@ -27,12 +27,14 @@ macro_rules! goldens {
     };
 }
 
-/// A folder of golden PNGs to compare screenshots with.
+/// A directory of golden PNGs for screenshot comparisons.
 ///
-/// A golden named `button` is `button.png` in the folder. When a screenshot differs from it, or
-/// it doesn't exist, the actual image and a diff go to `failures/button.actual.png` and
-/// `failures/button.diff.png`, a subfolder that ignores itself in git. With `UPDATE_GOLDENS=1`
-/// the screenshot becomes the golden instead, unless it already matches.
+/// The golden for `button` is `button.png`. If the golden is missing or doesn't match, the
+/// harness writes the screenshot to `failures/button.actual.png`. If the golden exists and the
+/// sizes match, a mismatch also produces `failures/button.diff.png`. Git ignores the `failures`
+/// directory.
+///
+/// With `UPDATE_GOLDENS=1` the screenshot replaces a missing or mismatched golden instead.
 #[derive(Clone, Debug)]
 pub struct Goldens {
     dir: PathBuf,
@@ -40,8 +42,8 @@ pub struct Goldens {
 }
 
 impl Goldens {
-    /// Goldens in `dir`, matched exactly. [`goldens!`](crate::goldens) gives the conventional
-    /// `tests/screenshots` folder of the calling crate.
+    /// Creates an exact matcher for the golden images in `dir`.
+    /// [`goldens!`](crate::goldens) uses the calling crate's `tests/screenshots` directory.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
@@ -58,16 +60,16 @@ impl Goldens {
         &self.dir
     }
 
-    /// Where the golden called `name` lives.
+    /// Returns the path to the golden called `name`.
     pub fn path(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.png"))
     }
 
-    /// Compares `screenshot` with the golden called `name`. Names may use letters, digits, `-`,
-    /// `_`, `.` and `@`, with `/` between subfolders.
+    /// Compares `screenshot` with the golden named `name`. Names may contain letters, digits,
+    /// `-`, `_`, `.`, and `@`. Use `/` to separate directories.
     ///
-    /// Fails with a [`Mismatch`] when the golden is missing or differs, or with the I/O error
-    /// that stopped the comparison.
+    /// Returns a [`Mismatch`] if the golden is missing or doesn't match. If an I/O error
+    /// prevents comparison, returns that error instead.
     pub fn check(&self, name: &str, screenshot: &Screenshot) -> Result<()> {
         self.check_with(name, screenshot, output::flag(UPDATE_VAR))
     }
@@ -140,7 +142,7 @@ impl Goldens {
         .into())
     }
 
-    /// [`Self::check`], panicking with the report on failure.
+    /// Calls [`Self::check`] and panics with the report on failure.
     #[track_caller]
     pub fn assert(&self, name: &str, screenshot: &Screenshot) {
         if let Err(error) = self.check(name, screenshot) {
@@ -154,7 +156,7 @@ impl Goldens {
 pub struct Mismatch {
     pub name: String,
     pub golden: PathBuf,
-    /// How the screenshot differs, `None` when there is no golden.
+    /// The difference from the golden, or `None` if the golden is missing.
     pub difference: Option<Difference>,
     pub tolerance: Tolerance,
     /// The adapter recorded in the golden.
@@ -163,7 +165,7 @@ pub struct Mismatch {
     pub actual_source: String,
     /// Where the screenshot was written.
     pub actual: PathBuf,
-    /// Where the diff image was written, when the sizes match.
+    /// The path to the diff image if the sizes match.
     pub diff: Option<PathBuf>,
 }
 

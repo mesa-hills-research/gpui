@@ -2121,9 +2121,9 @@ mod tests {
     fn resource_counter_counts_page_faults_and_context_switches() {
         let faults = ResourceCounter::new(ResourceMetric::MinorPageFaults, MetricScope::Process)
             .expect("RUSAGE_SELF is always available");
-        // Touch fresh pages: 4 MiB faults in ~1000 of them. They come straight from the kernel
-        // because malloc may reuse pages that are already mapped, and huge pages are turned off
-        // for them because one 2 MiB fault would replace 512 of the small ones.
+        // Touch 4 MiB of fresh pages to trigger about 1,000 page faults. Get the pages directly
+        // from the kernel because malloc can reuse mapped pages. Disable huge pages because a
+        // single 2 MiB fault would replace 512 small ones.
         const LEN: usize = 4 << 20;
         // SAFETY: an anonymous private mapping of `LEN` bytes that is only written inside
         // its bounds, one byte per page, and unmapped before it goes out of scope.

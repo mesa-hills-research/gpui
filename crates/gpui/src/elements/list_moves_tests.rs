@@ -1,8 +1,9 @@
-//! A list laid out by queued moves, as a chat transcript lays out the end it follows. The lines
-//! never move down by themselves, blank space below the end stays until what comes fills it, a
-//! scroll down stops where the end meets the bottom edge, and every move is a whole number of
-//! device pixels. Each case runs at pixel ratios 1, 1.25, 1.5 and 2, with deltas in device
-//! pixels.
+//! Tests for queued moves in a list that follows the end of a chat transcript. Lines never
+//! move down on their own. If a gap opens below the end, it stays until new content fills it.
+//! Scrolling down stops when the end reaches the bottom edge.
+//!
+//! Each move covers a whole number of device pixels. The tests use deltas in device pixels
+//! and run at pixel ratios of 1, 1.25, 1.5, and 2.
 
 use std::{
     cell::{Cell, RefCell},
@@ -21,10 +22,12 @@ use super::ListAlignment;
 
 const SCALES: [f32; 4] = [1., 1.25, 1.5, 2.];
 const WIDTH: f32 = 400.;
-/// The view's height, a whole number of device pixels at every ratio.
+/// The view height in logical pixels. At every scale it spans a whole number of device
+/// pixels.
 const HEIGHT: f32 = 400.;
 
-/// The reader's choice, follow or read, as an app keeps it, set by what each move did.
+/// Returns a callback that uses each move's effect to track whether the reader wants to
+/// follow the end or read earlier lines.
 fn follower(choice: Rc<Cell<bool>>) -> impl FnMut(&ListFrame<'_>, &mut Window, &mut App) -> Follow {
     move |frame, _, _| {
         let was = choice.get();
@@ -53,9 +56,9 @@ fn follower(choice: Rc<Cell<bool>>) -> impl FnMut(&ListFrame<'_>, &mut Window, &
                 _ => {}
             }
         }
-        // Where the frame's moves left the lines, or moved them up, the end that showed still
-        // shows, though output grew it in this frame. Where they moved the lines down or put
-        // them somewhere, it shows only where it shows now.
+        // If a move shifted the lines down or set their position, only the current end
+        // counts. Otherwise, count the end as visible if it was in view before new output
+        // arrived this frame.
         let placed = frame.moves.iter().any(|effect| {
             effect.moved > 0
                 || matches!(
@@ -103,7 +106,8 @@ impl Render for TestList {
     }
 }
 
-/// A list of rows of `heights`, drawn `HEIGHT` tall at a pixel ratio.
+/// A list of rows with the given `heights` in a view of height `HEIGHT` at the test's pixel
+/// ratio.
 struct Rows {
     cx: VisualTestContext,
     state: ListState,
@@ -151,7 +155,8 @@ impl Rows {
         );
     }
 
-    /// Each row's top on the screen, in device pixels, from the first drawn.
+    /// Returns the screen position of each row's top in device pixels, starting with the
+    /// first row drawn.
     fn tops(&self) -> Vec<(usize, f64)> {
         let mut tops = Vec::new();
         let mut ix = self.state.logical_scroll_top().item_ix;
@@ -171,7 +176,7 @@ impl Rows {
         tops
     }
 
-    /// The top of row `ix` on the screen, in device pixels.
+    /// Returns the screen position of the top of row `ix` in device pixels.
     fn top(&self, ix: usize) -> f64 {
         self.tops()
             .into_iter()
@@ -180,14 +185,14 @@ impl Rows {
             .unwrap_or_else(|| panic!("row {ix} isn't drawn"))
     }
 
-    /// The blank below the end, in device pixels.
+    /// Returns the height of the gap below the end in device pixels.
     fn blank(&self) -> f64 {
         let last = self.heights.borrow().len() - 1;
         let bottom = self.top(last) + (self.heights.borrow()[last] * self.scale) as f64;
         ((self.height - self.padding) * self.scale) as f64 - bottom
     }
 
-    /// Scrolls by `delta` device pixels, down the list when positive, in `gesture`.
+    /// Scrolls by `delta` device pixels as part of `gesture`. A positive delta scrolls down.
     fn scroll(&mut self, delta: f64, gesture: ScrollGesture) {
         self.state.queue_move(ListMove::Scroll {
             delta: px((delta / self.scale as f64) as f32),
@@ -195,18 +200,18 @@ impl Rows {
         });
     }
 
-    /// Every row drawn starts on a whole device pixel, which [`Self::tops`] checks.
+    /// Calls [`Self::tops`] to check that each row starts on a whole device pixel.
     fn assert_whole(&self) {
         self.tops();
     }
 }
 
 thread_local! {
-    /// The instant a test's clock starts at, which its events step from.
+    /// The start time for the test. All event times are relative to it.
     static START: scheduler::Instant = scheduler::Instant::now();
 }
 
-/// A gesture's event, `ms` after the test's clock started.
+/// Returns a gesture event `ms` milliseconds after the test started.
 fn moving(ms: u64) -> ScrollGesture {
     ScrollGesture {
         starts: false,
@@ -241,7 +246,7 @@ fn a_shorter_end_leaves_blank_and_moves_no_line(cx: &mut TestAppContext) {
             thumb,
             "the thumb moved at {scale}"
         );
-        // What comes fills the blank first, then moves the lines up.
+        // New content fills the gap before pushing the lines up.
         rows.heights.borrow_mut()[last] += 12.;
         rows.state.remeasure_items(last..last + 1);
         rows.draw();
@@ -277,7 +282,8 @@ fn a_scroll_down_with_blank_below_the_end_moves_nothing_and_follows(cx: &mut Tes
         rows.state.remeasure_items(last..last + 1);
         rows.draw();
         let before = rows.tops();
-        // Up 10 reads and leaves part of the blank. Down 0.5 then follows from there.
+        // Scrolling up 10 pixels stops following and leaves part of the gap. Scrolling down
+        // half a pixel resumes following from that position.
         rows.scroll(-10., ScrollGesture::step());
         rows.draw();
         assert!(!rows.choice.get(), "at {scale}");
@@ -290,7 +296,7 @@ fn a_scroll_down_with_blank_below_the_end_moves_nothing_and_follows(cx: &mut Tes
             rows.choice.get(),
             "a scroll down that leaves the end in sight follows, at {scale}"
         );
-        // Down from there moves nothing.
+        // Further scrolling down leaves the lines in place.
         for _ in 0..5 {
             rows.scroll(40., ScrollGesture::step());
             rows.draw();
@@ -305,7 +311,8 @@ fn scrolls_below_a_device_pixel_wait_for_the_rest_of_their_gesture(cx: &mut Test
     for scale in SCALES {
         let mut rows = Rows::new(cx, turns(40), scale);
         let before = rows.tops();
-        // Three scrolls up of 0.4 in one gesture, of which the third moves the lines down 1.
+        // Scroll up by 0.4 pixels three times in one gesture. Only the third step moves the
+        // lines down one pixel.
         for (step, ms) in [(1, 0), (2, 16), (3, 32)] {
             rows.scroll(-0.4, moving(ms));
             rows.draw();
@@ -319,7 +326,7 @@ fn scrolls_below_a_device_pixel_wait_for_the_rest_of_their_gesture(cx: &mut Test
             }
         }
         rows.assert_whole();
-        // Up 0.4 and down 0.4 again and again moves nothing.
+        // Alternating 0.4 pixels up and down leaves the lines in place.
         let mut rows = Rows::new(cx, turns(40), scale);
         let before = rows.tops();
         for ms in 0..10 {
@@ -365,7 +372,7 @@ fn a_flick_past_the_end_stops_at_it_and_its_coast_moves_nothing(cx: &mut TestApp
 fn the_end_asked_for_drops_the_rest_of_a_coast(cx: &mut TestAppContext) {
     for scale in SCALES {
         let mut rows = Rows::new(cx, turns(60), scale);
-        // A flick up, and the end clicked as it coasts.
+        // Flick up and click to jump to the end while the list is still coasting.
         rows.scroll(-300., moving(0));
         rows.draw();
         rows.scroll(
@@ -413,7 +420,7 @@ fn a_shorter_view_and_the_same_taller_one_put_every_line_back(cx: &mut TestAppCo
             rows.state.remeasure_items(last..last + 1);
             rows.draw();
             let before = rows.tops();
-            // From 260 shorter on, the view loses more than it keeps.
+            // The last three cases shrink the view by more than half its height.
             for shorter in [72., 24., 260., 352., 400.] {
                 rows.height = HEIGHT - shorter;
                 rows.draw();
@@ -520,8 +527,8 @@ fn a_row_kept_on_its_place_as_the_view_gets_shorter_stays_as_it_grows_back(
     cx: &mut TestAppContext,
 ) {
     for scale in SCALES {
-        // The space above a row shrinks by 24, which adds to the blank, as the view gets
-        // shorter by less than that blank.
+        // Reducing the space above the row by 24 px adds 24 px to the gap below the end. The
+        // view shrinks by less than the resulting gap.
         for (blank, shorter) in [(120., 72.), (40., 48.)] {
             let mut rows = Rows::new(cx, turns(40), scale);
             let last = rows.heights.borrow().len() - 1;
@@ -557,7 +564,7 @@ fn a_row_kept_on_its_place_as_the_view_gets_shorter_stays_as_it_grows_back(
 fn a_view_of_another_width_and_height_gives_back_what_it_took(cx: &mut TestAppContext) {
     for scale in SCALES {
         for shorter in [72., 260.] {
-            // The rows wrap again at the new width, to the same heights or 12 shorter.
+            // At the new width the rows wrap to the same heights or shrink by 12 px.
             for wrapped in [0., 12.] {
                 let mut rows = Rows::new(cx, turns(40), scale);
                 rows.width = WIDTH - 40.;
@@ -625,7 +632,7 @@ fn a_row_kept_on_its_place_keeps_its_top_and_moves_the_rows_above(cx: &mut TestA
             }
             let row = rows.tops()[4].0;
             let (top, above) = (rows.top(row), rows.top(row - 1));
-            // The row opens, and the space above it grows by 8.
+            // Opening the row adds 8 px of space above it.
             rows.heights.borrow_mut()[row] += 100.;
             rows.state.remeasure_items(row..row + 1);
             rows.state.queue_move(ListMove::KeepTop {
@@ -659,8 +666,8 @@ fn a_row_above_the_screen_that_grows_moves_no_line(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_row_on_the_screen_counts_at_the_height_it_draws_at(cx: &mut TestAppContext) {
     for scale in SCALES {
-        // The last row draws 24 taller, with no remeasure asked for. The end it grew comes up
-        // to the bottom edge in the same frame.
+        // The last row grows by 24 px without a request to remeasure it. The list aligns the
+        // new end with the bottom edge in the same frame.
         let mut rows = Rows::new(cx, turns(40), scale);
         let before = rows.tops();
         let last = rows.heights.borrow().len() - 1;
@@ -673,7 +680,7 @@ fn a_row_on_the_screen_counts_at_the_height_it_draws_at(cx: &mut TestAppContext)
             above - (24. * scale) as f64,
             "at {scale}"
         );
-        // It draws 24 shorter again, and the end asked for comes to the bottom edge with it.
+        // When the row shrinks by 24 px, `ToEnd` brings the end back to the bottom edge.
         rows.heights.borrow_mut()[last] -= 24.;
         rows.state.queue_move(ListMove::ToEnd);
         rows.draw();
@@ -716,7 +723,7 @@ fn a_place_past_the_end_stops_where_the_end_meets_the_bottom_edge(cx: &mut TestA
         rows.draw();
         assert_eq!(rows.blank(), 0., "at {scale}");
         assert_eq!(rows.tops(), end, "at {scale}");
-        // With blank below a shorter end, the place the view has stays.
+        // If the shorter row leaves a gap below the end, keep the current position.
         rows.heights.borrow_mut()[last] -= 24.;
         rows.state.remeasure_items(last..last + 1);
         rows.draw();
@@ -729,7 +736,7 @@ fn a_place_past_the_end_stops_where_the_end_meets_the_bottom_edge(cx: &mut TestA
     }
 }
 
-/// A view of 2,000 rows that counts the rows it renders.
+/// A view that counts how many of its 2,000 rows it renders.
 struct Counted {
     state: ListState,
     renders: Rc<Cell<usize>>,
@@ -774,8 +781,8 @@ fn a_long_list_measures_only_the_rows_near_the_view(cx: &mut TestAppContext) {
         let rendered = frame(width);
         assert!(rendered <= most, "frame {step}: {rendered} rows rendered");
     }
-    // The end, then another width, then the start. A jump measures the rows drawn in the last
-    // frame again, and those at its new place.
+    // Jump to the end, change the width, and jump back to the start. Each jump remeasures the
+    // rows drawn in the last frame and measures the rows at the new position.
     state.queue_move(ListMove::ToEnd);
     assert!(frame(402.) <= 2 * most);
     assert!(frame(403.) <= most);
@@ -806,7 +813,8 @@ fn a_scroll_down_in_the_frame_the_end_grows_stops_at_the_new_end(cx: &mut TestAp
         rows.scroll(-60., ScrollGesture::step());
         rows.draw();
         let before = rows.tops();
-        // The last row grows by 24 as the reader scrolls down by the 60 they went up.
+        // The last row grows by 24 px as the reader scrolls back down the 60 pixels they
+        // scrolled up.
         let last = rows.heights.borrow().len() - 1;
         rows.heights.borrow_mut()[last] += 24.;
         rows.state.remeasure_items(last..last + 1);

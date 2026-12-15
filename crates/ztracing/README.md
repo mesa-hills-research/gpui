@@ -1,15 +1,16 @@
 # mhr-ztracing
 
-Tracing spans that compile away unless the `ZTRACING` environment variable is set at build time, from Zed's `ztracing` crate.
+Zed's `ztracing` crate provides tracing spans. The compiler removes them unless you set the `ZTRACING` environment variable at build time.
 
-It's part of [mhr-gpui](https://crates.io/crates/mhr-gpui), Mesa Hills Research's fork of
-[GPUI](https://www.gpui.rs), the GPU-accelerated UI framework of the [Zed](https://zed.dev) editor.
+[GPUI](https://www.gpui.rs) is the GPU-accelerated UI framework behind the [Zed](https://zed.dev)
+editor. Mesa Hills Research publishes this crate as part of its GPUI fork
+[mhr-gpui](https://crates.io/crates/mhr-gpui).
 
-Apps get it through `mhr-gpui`. To depend on it directly, keep its library name `ztracing`:
+Apps normally get this crate through `mhr-gpui`. To use it directly, keep the library name `ztracing`:
 
 ```toml
 [dependencies]
 ztracing = { package = "mhr-ztracing", version = "0.1" }
 ```
 
-The source is in [mesa-hills-research/gpui](https://github.com/mesa-hills-research/gpui). Apache-2.0, like Zed's gpui.
+The source is in [mesa-hills-research/gpui](https://github.com/mesa-hills-research/gpui). The crate uses the same Apache-2.0 license as Zed's GPUI.

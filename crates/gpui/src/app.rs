@@ -2692,13 +2692,14 @@ impl App {
     /// and allows to open the recent files via that context menu.
     /// If the path is already in the list, it will be moved to the bottom of the list.
     ///
-    /// On Windows the path joins the user's Recent items in File Explorer and the
-    /// Start menu, under the app's AppUserModelID when it has one (see
-    /// [`Self::set_app_identity`]). The app's jump list shows it in Windows' own
-    /// Recent category, for file types the app is registered to open. That category
-    /// shows by default, and once the app sets a dock menu or a jump list, only when
-    /// [`JumpListRecent::system_recent`] asks for it. An app that keeps its own list
-    /// of recent documents shows it with [`Self::update_jump_list_with`].
+    /// On Windows the path appears in Recent items in File Explorer and the Start menu. Windows
+    /// uses the app's AppUserModelID if it has one (see [`Self::set_app_identity`]).
+    ///
+    /// For file types the app is registered to open, Windows also lists the path in the Recent
+    /// category of the app's jump list. This category appears by default. After the app sets a
+    /// dock menu or jump list, the category appears only if requested by
+    /// [`JumpListRecent::system_recent`]. Use [`Self::update_jump_list_with`] to show the app's
+    /// own list of recent documents.
     pub fn add_recent_document(&self, path: &Path) {
         self.platform.add_recent_document(path);
     }
@@ -2706,8 +2707,8 @@ impl App {
     /// Updates the jump list with the updated list of recent paths for the application, only used on Windows for now.
     /// Note that this also sets the dock menu on Windows.
     ///
-    /// The entries appear under "Recent Folders", each with a folder icon.
-    /// [`Self::update_jump_list_with`] chooses the title and the icon.
+    /// Each entry appears under "Recent Folders" with a folder icon. Use
+    /// [`Self::update_jump_list_with`] to choose the title and icon.
     pub fn update_jump_list(
         &self,
         menus: Vec<MenuItem>,
@@ -2722,11 +2723,12 @@ impl App {
         )
     }
 
-    /// Updates the Windows jump list: `menus` become its tasks, as with
-    /// [`Self::set_dock_menu`], and `recent` its category of recent items, with the
-    /// title and icon it names. Returns the entries the user removed from the jump
-    /// list since the last update, which it leaves out. Other platforms return no
-    /// entries.
+    /// Updates the Windows jump list. The tasks come from `menus` as in
+    /// [`Self::set_dock_menu`]. The `recent` argument supplies the category of recent items,
+    /// its title, and its icon.
+    ///
+    /// Omits and returns entries the user removed since the last update. Other platforms return
+    /// no entries.
     pub fn update_jump_list_with(
         &self,
         menus: Vec<MenuItem>,

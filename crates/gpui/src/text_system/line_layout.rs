@@ -461,7 +461,7 @@ impl WrappedLineLayout {
 pub(crate) struct LineLayoutCache {
     previous_frame: Mutex<FrameCache>,
     current_frame: RwLock<FrameCache>,
-    /// The shaped segments of long lines, which outlive the frames' caches.
+    /// Shaped segments of long lines persist across frame cache evictions.
     segments: Mutex<segments::SegmentCache>,
     platform_text_system: Arc<dyn PlatformTextSystem>,
     /// Advances when [`TextSystem::add_fonts`] successfully changes the font database.
@@ -889,9 +889,9 @@ impl LineLayoutCache {
         layout
     }
 
-    /// Shapes a line that no cache has. A long line is shaped in segments when the platform
-    /// shapes each word on its own, so that a line that changes shapes only the segments that
-    /// changed, and takes the rest from the segment cache.
+    /// Shapes a line on a cache miss. If the platform shapes words independently, split long
+    /// lines into segments. After an edit, reshape only the changed segments and reuse the rest
+    /// from the segment cache.
     fn shape_line(
         &self,
         text: &str,

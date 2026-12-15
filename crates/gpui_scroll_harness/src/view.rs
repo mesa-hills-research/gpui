@@ -1,6 +1,6 @@
-//! The window the harness scrolls: the transcript in a `gpui::list`, with
-//! a scrollbar drawn as GPUI Kit draws one, and the wheel delivered either
-//! the way GPUI Kit's `ScrollableMask` does it or by the list itself.
+//! Displays the transcript in a `gpui::list` and draws the scrollbar the
+//! same way GPUI Kit does. Wheel events go through a handler modeled on
+//! GPUI Kit's `ScrollableMask` or directly to the list.
 
 use std::{
     cell::{Cell, RefCell},
@@ -17,7 +17,7 @@ use gpui_screenshot::{MONO_FAMILY, SANS_FAMILY};
 
 use crate::transcript::{Row, render_row};
 
-/// The list's viewport, which is also the scrollbar's track.
+/// The height of both the list viewport and the scrollbar track.
 pub const VIEWPORT: f32 = 600.;
 /// The list's padding above its first row and below its last.
 pub const PADDING: f32 = 8.;
@@ -26,22 +26,22 @@ pub const OVERDRAW: f32 = 400.;
 /// GPUI Kit's scrollbar track width and its shortest thumb.
 pub const TRACK_WIDTH: f32 = 16.;
 pub const MIN_THUMB: f32 = 48.;
-/// The pixels a line of wheel movement scrolls, as GPUI's list and GPUI
-/// Kit count them.
+/// The number of pixels per line of wheel movement in GPUI's list and
+/// GPUI Kit.
 pub const LINE: f32 = 20.;
 
 /// How the wheel reaches the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wheel {
-    /// In the capture phase, by `set_offset_from_scrollbar`, as GPUI Kit's
+    /// Use `set_offset_from_scrollbar` during capture as GPUI Kit's
     /// `ScrollableMask` does.
     Mask,
     /// By the list's own wheel handler.
     List,
 }
 
-/// The thumb as the scrollbar drew it in the last frame, in px along its
-/// track, and what the scrollbar asked the list for it.
+/// The thumb position and length in pixels along the track in the last
+/// frame. Includes the data the scrollbar requested from the list.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Thumb {
     pub top: f32,
@@ -49,13 +49,13 @@ pub struct Thumb {
     /// The scroll range the list gave, and the offset along it.
     pub max: f32,
     pub offset: f32,
-    /// How long the scrollbar's questions to the list took, in ns.
+    /// The time spent querying the list in ns.
     pub query_ns: u64,
 }
 
 impl Thumb {
-    /// The thumb GPUI Kit draws for `offset` down a scroll range `max` on a
-    /// track that is also the viewport.
+    /// Returns the thumb GPUI Kit would draw at `offset` in a scroll
+    /// range of `max`. The track height equals the viewport height.
     pub fn place(offset: f32, max: f32) -> Self {
         let track = VIEWPORT;
         let content = track + max;
@@ -82,8 +82,8 @@ pub struct Harness {
     pub width: Pixels,
     /// A line above the list for the filmstrip, `hud_height` tall.
     pub hud: SharedString,
-    /// For the filmstrip, where the thumb's top was in the last steps,
-    /// oldest first, drawn as ticks beside the track.
+    /// Recent positions of the thumb's top in chronological order. The
+    /// filmstrip shows them as ticks beside the track.
     pub trail: Vec<f32>,
     hud_height: f32,
     wheel: Wheel,
@@ -171,8 +171,8 @@ impl Render for Harness {
     }
 }
 
-/// The vertical scrollbar over the list's right edge, placed as GPUI Kit's
-/// `Scrollbar` places its thumb, from the same questions to the list.
+/// Draws a vertical scrollbar along the right edge of the list. Uses the
+/// same list queries and thumb placement as GPUI Kit's `Scrollbar`.
 fn scrollbar(state: ListState, thumb: Rc<Cell<Thumb>>, trail: Vec<f32>) -> impl IntoElement {
     canvas(
         move |bounds, _, _| {
@@ -214,9 +214,9 @@ fn scrollbar(state: ListState, thumb: Rc<Cell<Thumb>>, trail: Vec<f32>) -> impl 
     .h_full()
 }
 
-/// Takes vertical wheel movement over the list in the capture phase and
-/// scrolls by the scrollbar's offset, as GPUI Kit's `ScrollableMask` does.
-/// At either end of the range the event goes on to the list.
+/// Handles vertical wheel movement over the list during capture. Scrolls
+/// through the scrollbar offset like GPUI Kit's `ScrollableMask`. At
+/// either end of the range the event continues to the list.
 fn mask(state: ListState) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -247,8 +247,8 @@ fn mask(state: ListState) -> impl IntoElement {
     .size_full()
 }
 
-/// Lays out every row at `width` once and keeps its height, which is what
-/// the list would find drawing them all.
+/// A record of all row heights at `width`. Each row is laid out once to
+/// get the height the list would measure if it drew every row.
 pub struct Truth {
     rows: Rc<Vec<Row>>,
     width: Pixels,

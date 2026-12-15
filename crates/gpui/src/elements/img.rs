@@ -983,8 +983,8 @@ mod tests {
         assert_eq!(corner_radius, Some(expected_corner_radius));
     }
 
-    /// A view of an image that records the frame of the image each draw shows, and whether
-    /// the image's loading element was shown.
+    /// An image view that records which frame each draw showed and whether the loading element
+    /// appeared.
     struct ImageView {
         source: ImageSource,
         frame_indices: Rc<RefCell<Vec<usize>>>,

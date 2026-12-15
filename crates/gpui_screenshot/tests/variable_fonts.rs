@@ -1,6 +1,5 @@
-//! Text in a variable font: each requested weight is drawn and laid out at that point of the
-//! font's `wght` axis. The fixture is Figtree, whose axis runs from 300 to 900 with its default
-//! instance at 300, in an upright and an italic file.
+//! Checks that layout and rendering use the requested weight on a variable font's `wght` axis.
+//! The upright and italic Figtree files both cover weights 300 to 900 and default to 300.
 #![cfg(target_os = "linux")]
 
 use std::borrow::Cow;

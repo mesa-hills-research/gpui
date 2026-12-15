@@ -1,6 +1,6 @@
-//! Measures how smoothly a `gpui::list`'s scrollbar moves while the wheel
-//! scrolls a long transcript of rows of very different heights, most of
-//! them not measured yet, and films it.
+//! Measures and films the motion of a `gpui::list` scrollbar during wheel
+//! scrolling. The list contains a long transcript. Row heights vary
+//! widely and most rows haven't been measured yet.
 //!
 //! ```text
 //! cargo run -p mhr-gpui-scroll-harness -- --out DIR [--label NAME]
@@ -9,10 +9,11 @@
 //!     [--frames N] [--refresh-idle] [--settle N]
 //! ```
 //!
-//! It writes `report.txt` (also printed), and for each scenario a trace of
-//! every step (`trace-<scenario>.tsv`) and a chart (`chart-<scenario>.png`).
-//! `--film` adds a contact sheet (`film-<scenario>.png`) and a GIF
-//! (`film-<scenario>.gif`) of frames drawn during the scroll.
+//! Prints the report and saves it to `report.txt`. Each scenario produces
+//! a trace of every step (`trace-<scenario>.tsv`) and a chart
+//! (`chart-<scenario>.png`). Use `--film` to save frames from the scroll
+//! as a contact sheet (`film-<scenario>.png`) and a GIF
+//! (`film-<scenario>.gif`).
 
 mod adopt;
 #[cfg(test)]
@@ -40,8 +41,7 @@ use crate::metrics::{KEY, LegMetrics, leg_metrics, summary, tables};
 use crate::run::{Options, Run, Scenario, WHEEL_STEP, WIDE, rows_for, scenarios};
 use crate::view::{MIN_THUMB, OVERDRAW, PADDING, VIEWPORT};
 
-/// Counts the bytes the process has allocated and not freed, and the most
-/// it ever had.
+/// Tracks current and peak allocations in bytes for the process.
 struct Counting;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -80,7 +80,7 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// The bytes the process has allocated and not freed.
+/// Returns the number of bytes still allocated by the process.
 pub fn live_bytes() -> usize {
     LIVE.load(Ordering::Relaxed)
 }
@@ -92,7 +92,7 @@ const GIF_STEPS: usize = 120;
 /// Steps of the thumb's trail in a filmed frame.
 const TRAIL: usize = 12;
 const GIF_DELAY_MS: u16 = 50;
-/// Rows of the list whose state's memory is measured.
+/// The row count used to measure list state memory.
 const MEMORY_ROWS: usize = 100_000;
 
 struct Args {
@@ -194,8 +194,8 @@ fn chosen(names: &[String]) -> Result<Vec<Scenario>> {
         .collect()
 }
 
-/// The bytes a list state for `MEMORY_ROWS` rows holds, with what the
-/// candidate's `adopt` gives it.
+/// Returns the size in bytes of the list state for `MEMORY_ROWS` rows,
+/// including data supplied by `adopt`.
 fn list_memory(app: &mut ScreenshotApp, options: &Options) -> Result<usize> {
     let long = scenarios()
         .into_iter()
@@ -376,7 +376,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Replays `scenario` up to the leg `leg_ix`, and films that leg.
+/// Replays `scenario` up to `leg_ix` and films that leg.
 fn film_scenario(
     app: &mut ScreenshotApp,
     args: &Args,
@@ -391,8 +391,9 @@ fn film_scenario(
     let exact_travel = metrics[leg_ix].exact_travel;
     let steps = leg.steps.len() - 1;
     let direction = if leg.leg.up { -1. } else { 1. };
-    // Half the stills spread over the leg, the other half one step after
-    // the other around its largest step, and a GIF around that step too.
+    // Spread half the stills over the leg. Take the other half from
+    // consecutive steps around the largest step and center the GIF there
+    // too.
     let spike = (1..steps)
         .max_by(|a, b| {
             let travel =

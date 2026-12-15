@@ -84,15 +84,15 @@
 //!
 //! #### Cached views
 //!
-//! A [cached view] that is reused doesn't prepaint or paint, so it can't push
-//! its nodes again. The builder keeps a record of the previous frame instead,
-//! indexed like the prepaint and paint records of [`Window`]. A cached view
-//! remembers where its nodes sit in that record, and when it is reused, the
-//! nodes in that range are copied into the new frame as children of the node
-//! being built, together with their bounds, focus handles and action
-//! listeners. If the previous frame wasn't built with accessibility active,
-//! there is nothing to copy and cached views draw again
-//! ([`A11y::can_reuse_views`]).
+//! Reusing a [cached view] skips prepaint and paint, so the view can't add
+//! its accessibility nodes again. The builder keeps a record of the previous
+//! frame with indices like those in the prepaint and paint records of
+//! [`Window`]. Each view remembers the range of its nodes.
+//!
+//! On reuse, the builder copies the subtree in that range under the node
+//! being built. It also copies the bounds, focus handles, and action
+//! listeners. If accessibility was off in the previous frame, there are no
+//! nodes to copy. Cached views must redraw (see [`A11y::can_reuse_views`]).
 //!
 //! [cached view]: crate::Entity::cached
 //!
@@ -135,25 +135,23 @@ pub(crate) const ROOT_NODE_ID: NodeId = NodeId(0);
 pub(crate) type A11yActionListener =
     Box<dyn FnMut(Option<&accesskit::ActionData>, &mut Window, &mut App) + 'static>;
 
-/// A listener for an action on a node, as registered while painting.
+/// An action listener registered for a node during paint.
 pub(crate) struct A11yListener {
     node_id: NodeId,
     action: Action,
-    /// Taken out while the listener runs, and when a reused cached view moves
-    /// it into the next frame.
+    /// Empty while the listener runs or when a cached view moves it to the
+    /// next frame.
     listener: Option<A11yActionListener>,
 }
 
-/// The accessibility state of a finished frame, which the cached views reused
-/// in the next frame copy their part of.
+/// Accessibility state from the last frame. Reused views copy their parts
+/// into the next frame.
 #[derive(Default)]
 struct PreviousFrame {
-    /// The frame that built it.
     frame_number: Option<u64>,
-    /// The nodes in the order they were finished, as in [`A11yNodeBuilder`].
+    /// Nodes in completion order, as in [`A11yNodeBuilder`].
     nodes: Vec<(NodeId, accesskit::Node)>,
-    /// How many nodes sit above each of `nodes` in the tree, the window's
-    /// node being the top.
+    /// Number of ancestors of each node in `nodes`. The window is the root.
     depths: Vec<usize>,
     focus: Option<NodeId>,
     active_descendant: Option<NodeId>,
@@ -193,13 +191,12 @@ pub(crate) struct A11y {
     pub(crate) nodes: A11yNodeBuilder,
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
-    /// The listeners registered while painting, in the order they were
-    /// registered. [`Window::paint_index`] records a position in this list.
+    /// Listeners in registration order during paint. [`Window::paint_index`]
+    /// records a position in this list.
     pub(crate) action_listeners: Vec<A11yListener>,
-    /// The number of the frame that the state above was built for, if
-    /// accessibility was active in it.
+    /// The frame number for this state if accessibility was active.
     recorded_frame: Option<u64>,
-    /// What the previous frame built, which a reused cached view copies from.
+    /// Accessibility state for cached views to reuse from the previous frame.
     previous: PreviousFrame,
     /// The window's title, used to label the root node so assistive
     /// technology can tell windows apart.
@@ -325,9 +322,8 @@ impl A11y {
         }
     }
 
-    /// Keep what the last frame built for the cached views that the new one
-    /// reuses, clear per-frame state and push the root node to start frame
-    /// `frame_number`.
+    /// Starts frame `frame_number`. Saves the previous frame for cached views
+    /// to reuse, clears per-frame state, and pushes the root node.
     pub(crate) fn begin_frame(&mut self, frame_number: u64) {
         self.previous = PreviousFrame {
             frame_number: self.recorded_frame.replace(frame_number),
@@ -344,9 +340,9 @@ impl A11y {
         self.nodes.begin_frame(self.window_title.as_ref());
     }
 
-    /// Whether the cached views drawn in the previous frame can be reused in
-    /// frame `frame_number`. Their nodes are copied from what the previous
-    /// frame built, which only exists if accessibility was active then.
+    /// Returns whether frame `frame_number` can reuse cached views from the
+    /// previous frame. Their nodes are available to copy only if
+    /// accessibility was active then.
     pub(crate) fn can_reuse_views(&self, frame_number: u64) -> bool {
         !self.is_active() || self.previous.frame_number == frame_number.checked_sub(1)
     }
@@ -365,8 +361,8 @@ impl A11y {
         });
     }
 
-    /// The position in the nodes built so far, which is where a cached view's
-    /// nodes start and end.
+    /// Returns the number of nodes built so far. Cached views use this index
+    /// to mark the start and end of their nodes.
     pub(crate) fn node_index(&self) -> usize {
         self.nodes.all_nodes.len()
     }
@@ -376,10 +372,9 @@ impl A11y {
         self.action_listeners.len()
     }
 
-    /// Copies the nodes that the previous frame finished between the
-    /// positions `range`, for a cached view that is reused. The nodes that the
-    /// view had at its top become children of the node being built, as they
-    /// were before, and the rest keep their place below them.
+    /// Copies the nodes completed in `range` in the previous frame for a
+    /// reused view. The view's top-level nodes become children of the node
+    /// being built. The rest of the subtree keeps its structure.
     pub(crate) fn reuse_nodes(&mut self, range: Range<usize>) {
         if !self.is_active() || range.is_empty() {
             return;
@@ -423,8 +418,8 @@ impl A11y {
             focus_reused |= previous.focus == Some(*id);
             active_descendant_reused |= previous.active_descendant == Some(*id);
         }
-        // The view had the focus, or the active descendant, and still does,
-        // because moving the focus draws every view again.
+        // The view keeps its focus or active descendant. A focus change would
+        // have redrawn every view.
         if focus_reused && self.nodes.focus.is_none() {
             self.nodes.set_focus(previous.focus.unwrap());
         }
@@ -434,15 +429,14 @@ impl A11y {
         }
     }
 
-    /// Takes back the nodes finished since position `index`, which a prepaint that is done again
-    /// pushed the first time, along with what they registered. Without it the second time would
-    /// push them again, and the tree would have the nodes of the first time, or panic in debug
-    /// builds.
+    /// Rolls back nodes completed since `index` and their registrations
+    /// before repeating prepaint. Otherwise a second pass would add them
+    /// again, leaving stale nodes in the tree or triggering a debug panic.
     pub(crate) fn truncate_nodes(&mut self, index: usize) {
         if !self.is_active() || index >= self.nodes.all_nodes.len() {
             return;
         }
-        // The nodes at the top of what is taken back are children of the node being built.
+        // The top-level nodes being removed are children of the current node.
         let top = self.nodes.depths[index..]
             .iter()
             .copied()
@@ -481,8 +475,8 @@ impl A11y {
         self.nodes.depths.truncate(index);
     }
 
-    /// Moves the listeners that the previous frame registered between the
-    /// positions `range` to this frame, for a cached view that is reused.
+    /// Moves the listeners in `range` from the previous frame into this one
+    /// when reusing a cached view.
     pub(crate) fn reuse_listeners(&mut self, range: Range<usize>) {
         if !self.is_active() || range.is_empty() {
             return;
@@ -493,8 +487,7 @@ impl A11y {
             );
             return;
         };
-        // Slots are kept, even when empty, so that positions stay in step with
-        // the frame's own.
+        // Keep empty slots so positions still match the frame's indices.
         self.action_listeners
             .extend(listeners.iter_mut().map(|listener| A11yListener {
                 node_id: listener.node_id,
@@ -503,8 +496,8 @@ impl A11y {
             }));
     }
 
-    /// Takes out the listeners registered for `action` on `node_id`, with the
-    /// positions to put them back at.
+    /// Removes the listeners for `action` on `node_id` and returns them with
+    /// their original positions.
     pub(crate) fn take_action_listeners(
         &mut self,
         node_id: NodeId,
@@ -546,8 +539,7 @@ impl A11y {
         self.debug.to_json()
     }
 
-    /// Reports accessibility as requested by the system, as the platform's
-    /// activation callback does.
+    /// Requests accessibility as the platform's activation callback would.
     #[cfg(test)]
     pub(crate) fn activate_for_test(&self) {
         self.active_flag.store(true, Ordering::SeqCst);
@@ -635,8 +627,8 @@ pub(crate) struct A11yNodeBuilder {
     /// This is the exact type required by accesskit, so we can't just make it a
     /// `HashMap<NodeId, Node>` to remove the need for `seen_ids`
     all_nodes: Vec<(NodeId, accesskit::Node)>,
-    /// How many nodes sit above each of `all_nodes` in the tree, the window's
-    /// node being the top.
+    /// Number of ancestors of each node in `all_nodes`. The window is the
+    /// root.
     depths: Vec<usize>,
     seen_ids: FxHashSet<NodeId>,
     /// The node that GPUI considers focused. Note that this may be different to
@@ -1159,8 +1151,8 @@ mod tests {
         node.children().to_vec()
     }
 
-    // A view's nodes are copied under whichever node is being built when the
-    // view is reused, and a copy can be reused in turn.
+    // Checks that a reused view's nodes go under the current node and that
+    // the copy can be reused too.
     #[test]
     fn reused_nodes_land_under_the_node_being_built() {
         let mut a11y = new_a11y();
@@ -1168,8 +1160,8 @@ mod tests {
         let (outer, view, child, leaf, sibling) =
             (NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5));
 
-        // Frame 1 draws a view with a child and a leaf directly under the
-        // window, and a sibling of the view.
+        // Frame 1 draws the view and its sibling directly under the window.
+        // The view contains a child and a leaf.
         a11y.begin_frame(1);
         let start = a11y.node_index();
         assert!(a11y.nodes.push(view, test_node()));
@@ -1181,7 +1173,7 @@ mod tests {
         assert!(a11y.nodes.push_leaf(sibling, test_node()));
         a11y.end_frame(Default::default());
 
-        // Frame 2 reuses it one level deeper, under another node.
+        // Frame 2 reuses the view one level deeper under another node.
         a11y.begin_frame(2);
         assert!(a11y.can_reuse_views(2));
         assert!(a11y.nodes.push(outer, test_node()));
@@ -1196,7 +1188,7 @@ mod tests {
         let ids: Vec<_> = update.nodes.iter().map(|(id, _)| *id).collect();
         assert_eq!(ids, [child, leaf, view, outer, ROOT_NODE_ID]);
 
-        // Frame 3 reuses the copy at the top, and nothing outside the range.
+        // Frame 3 reuses just the copied range directly under the window.
         a11y.begin_frame(3);
         a11y.reuse_nodes(range);
         let update = a11y.end_frame(Default::default());

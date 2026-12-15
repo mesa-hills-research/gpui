@@ -9,9 +9,9 @@ nested lists, code, tables, quotes, and links.
 Sending a message produces an explicitly labeled local demo response. No AI
 service is configured. UIKit moves the embedded view above the keyboard.
 
-The example takes GPUI Kit 0.7.1 from crates.io, which builds on `gpui-pre`, so it waits for a
-move to `mhr-gpui-kit` before it builds beside this workspace's GPUI
-([docs/mobile.md](../../../docs/mobile.md#android)).
+The example depends on GPUI Kit 0.7.1 from crates.io. That version uses `gpui-pre`, so the
+example won't build with this workspace's GPUI until it switches to `mhr-gpui-kit`. See
+[docs/mobile.md](../../../docs/mobile.md#android).
 
 ```sh
 ./build.sh ios --simulator

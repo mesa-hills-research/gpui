@@ -38,8 +38,8 @@ fn disabled_binding_matches_context(disabled_binding: &KeyBinding, binding: &Key
     }
 }
 
-/// A binding's keystrokes with Shift folded into symbol keys, as matching reads them, so
-/// `ctrl-shift-\` and `ctrl-|` compare and hash alike.
+/// A binding's keystrokes with Shift folded into symbol keys for matching. This makes
+/// `ctrl-shift-\` and `ctrl-|` equal with the same hash.
 fn folded_keystrokes(binding: &KeyBinding) -> SmallVec<[(Modifiers, &str, Option<&str>); 2]> {
     binding
         .keystrokes
@@ -1132,7 +1132,7 @@ mod tests {
         Keystroke::parse(source).unwrap()
     }
 
-    /// The bindings that run for the input, as `describe_bindings` shows them.
+    /// Returns the bindings that run for this input in the format used by `describe_bindings`.
     #[track_caller]
     fn dispatched(
         keymap: &Keymap,
@@ -1168,7 +1168,7 @@ mod tests {
         let gamma = ("ctrl-shift-p".to_string(), "test_only::ActionGamma");
         let delta = (typed("cmd-shift-\\").unparse(), "test_only::ActionDelta");
 
-        // Ctrl+Shift+\ on Windows and Linux, and Ctrl+Shift+2, send the symbol without Shift.
+        // Windows and Linux send the symbol without Shift for Ctrl+Shift+\ and Ctrl+Shift+2.
         assert_eq!(
             dispatched(&keymap, &["ctrl-|"], &[]),
             vec![alpha("ctrl-shift-\\")]
@@ -1176,7 +1176,7 @@ mod tests {
         assert_eq!(dispatched(&keymap, &["ctrl-@"], &[]), vec![beta("ctrl-@")]);
         // Cmd+Shift+\ on macOS.
         assert_eq!(dispatched(&keymap, &["cmd-|"], &[]), vec![delta]);
-        // The web sends Shift along with the symbol, and a test types the chord as written.
+        // The web sends Shift with the symbol. A test can type the chord as written.
         assert_eq!(
             dispatched(&keymap, &["ctrl-shift-|"], &[]),
             vec![alpha("ctrl-shift-\\")]
@@ -1280,7 +1280,7 @@ mod tests {
         }
     }
 
-    /// `null` and `Unbind` of `ActionAlpha`, which disable the same bindings.
+    /// Both `null` and `Unbind` for `ActionAlpha` disable the same bindings.
     fn disabling(keystrokes: &str) -> [KeyBinding; 2] {
         [
             KeyBinding::new(keystrokes, NoAction {}, None),

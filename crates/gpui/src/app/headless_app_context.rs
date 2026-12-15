@@ -162,7 +162,7 @@ impl HeadlessAppContext {
         app.update_window(window, f)
     }
 
-    /// Simulates the window moving to a display with a different scale factor, as
+    /// Simulates moving the window to a display with a different scale factor, as
     /// `TestAppContext::simulate_window_scale_factor_change` does. Headless windows open at
     /// scale factor 2.
     pub fn simulate_window_scale_factor_change(

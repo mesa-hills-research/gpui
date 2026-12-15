@@ -1,5 +1,5 @@
-//! The harness's own goldens: plain GPUI elements, so a change in GPUI's rendering shows up here
-//! before it shows up in a component library.
+//! Golden images of plain GPUI elements. They catch rendering changes in GPUI before those
+//! changes show up in a component library.
 #![cfg(target_os = "linux")]
 
 use gpui::{
@@ -172,8 +172,8 @@ fn captures_follow_state_changes() {
     goldens!().assert("counter", &after);
 }
 
-/// Renders on several threads at once, each with its own app, and on one app twice: every
-/// image must be the same.
+/// Renders concurrently on several threads with one app per thread. Each app renders twice.
+/// All images must match.
 #[test]
 fn every_thread_renders_the_same_pixels() {
     let render = || {

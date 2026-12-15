@@ -64,14 +64,12 @@ impl Animation {
     }
 
     /// Limit how often this animation re-renders. Instead of re-rendering on
-    /// every frame, the animation schedules its next render at most
-    /// `1 / max_fps` seconds after the current one. Values that are not
-    /// finite and positive are ignored.
+    /// every frame, the animation schedules the next render within `1 / max_fps` seconds.
+    /// Nonpositive and nonfinite values are ignored.
     ///
-    /// The renders fall on a grid of `1 / max_fps` seconds shared by the
-    /// whole [`App`], so the throttled animations of a window render in the
-    /// same frames, however many there are and whenever each started: two
-    /// spinners capped at 30 fps draw 30 frames a second, not 60.
+    /// The whole [`App`] shares a time grid with that interval. In a given window, all
+    /// animations with the same cap render in the same frames regardless of when they started.
+    /// Two spinners capped at 30 fps draw 30 frames per second, not 60.
     pub fn with_max_fps(mut self, max_fps: f32) -> Self {
         self.max_fps = Some(max_fps);
         self
@@ -122,23 +120,22 @@ pub trait AnimationExt {
         }
     }
 
-    /// Render this component or element with an animation that changes how it paints and nothing
-    /// else, with the [`PaintEffect`] that `effect` returns for the animation's value.
+    /// Animates how this component or element paints. For each animation value, `effect`
+    /// returns the [`PaintEffect`] to apply in that frame.
     ///
-    /// The element is built and laid out once, and then painted in each frame with the effect
-    /// for that frame. A view the element is in that is cached stays cached while the effect
-    /// runs, and a frame draws the window's root view again and replays what the cached views
-    /// drew, with the effect applied. Use [`Self::with_animation`] for an animation that changes
-    /// the element itself.
+    /// The element is built and laid out once. Each frame redraws the window's root view and
+    /// replays the output of cached views with the effect applied. The animation doesn't
+    /// invalidate the enclosing view's cache. Use [`Self::with_animation`] to change the
+    /// element itself.
     ///
-    /// An effect can fade the element, turn its sprites and move everything it paints, as
-    /// [`PaintEffect::translation`] describes. It changes what is painted and nothing else, so
-    /// the element's hitboxes, bounds and focus stay where it was laid out. A click where an
-    /// element that has moved is drawn doesn't reach it, and a click where it was laid out does.
-    /// Effects of nested elements add up.
+    /// An effect can fade the element, rotate its sprites, and move everything it paints (see
+    /// [`PaintEffect::translation`]). Effects on nested elements combine. Hitboxes, bounds,
+    /// and focus stay at the layout position. To click an element that moved, click where it
+    /// was laid out rather than where it appears.
     ///
-    /// Like [`Self::with_animation`], the effect holds still at its start, or at its end for a
-    /// oneshot animation, while [`App::reduce_motion`](crate::App::reduce_motion) is set.
+    /// As with [`Self::with_animation`], setting
+    /// [`App::reduce_motion`](crate::App::reduce_motion) holds a repeating animation at the
+    /// start and a one-shot animation at the end.
     fn with_paint_animation(
         self,
         id: impl Into<ElementId>,
@@ -458,14 +455,15 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
                 let animation = &self.animations[animation_ix];
                 let duration = animation.duration;
 
-                // An animation of no duration ends as it starts, as a paint
-                // animation of no duration does.
+                // A zero-duration animation ends immediately, just like a zero-duration paint
+                // animation.
                 let mut delta = if duration.is_zero() {
                     1.0
                 } else {
                     let elapsed = if animation.synced {
                         let elapsed = now.saturating_duration_since(cx.synced_animation_epoch);
-                        // Reduce modulo the duration before f32 conversion, which loses sub-second precision at scale.
+                        // Take the remainder before converting to `f32`. Large values lose
+                        // subsecond precision.
                         Duration::from_nanos((elapsed.as_nanos() % duration.as_nanos()) as u64)
                     } else {
                         now.saturating_duration_since(state.start)
@@ -504,9 +502,8 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
                     Some(max_fps) if max_fps.is_finite() && max_fps > 0.0 => {
                         if !state.delayed_frame_pending.get() {
                             state.delayed_frame_pending.set(true);
-                            // The next point of a grid of `interval` from the
-                            // app's synced epoch, shared by the throttled
-                            // animations of the window: one timer wakes them all.
+                            // Align the next tick to the app's shared epoch so one timer wakes
+                            // all throttled animations in the window.
                             let interval = Duration::from_secs_f32(1.0 / max_fps);
                             let interval_nanos = (interval.as_nanos() as u64).max(1);
                             let since_epoch = cx
@@ -602,7 +599,7 @@ struct PaintAnimationState {
     start: Instant,
 }
 
-/// When a paint effect started and how it runs, kept with the effect's record in a frame.
+/// Start time and animation settings stored with the paint effect in each frame.
 #[derive(Clone)]
 pub(crate) struct PaintAnimationTiming {
     start: Instant,
@@ -610,7 +607,7 @@ pub(crate) struct PaintAnimationTiming {
 }
 
 impl PaintAnimationTiming {
-    /// The value of the animation at `frame_time`, and whether it has ended.
+    /// Returns the animation's value at `frame_time` and whether it has ended.
     pub(crate) fn value(&self, frame_time: &FrameTime) -> (f32, bool) {
         let animation = &self.animation;
         if frame_time.reduce_motion || animation.duration.is_zero() {
@@ -621,7 +618,8 @@ impl PaintAnimationTiming {
         }
         let elapsed = if animation.synced && !animation.duration.is_zero() {
             let elapsed = frame_time.now.saturating_duration_since(frame_time.epoch);
-            // Reduce modulo the duration before f32 conversion, which loses sub-second precision at scale.
+            // Take the remainder before converting to `f32`. Large values lose subsecond
+            // precision.
             Duration::from_nanos((elapsed.as_nanos() % animation.duration.as_nanos()) as u64)
         } else {
             frame_time.now.saturating_duration_since(self.start)
@@ -641,8 +639,8 @@ impl PaintAnimationTiming {
         (delta, done)
     }
 
-    /// When the next frame of the animation is due, if it isn't the next frame drawn. That
-    /// is the next point of the grid its frame rate caps it to, if it has one.
+    /// Returns the next tick on the shared time grid if the animation has a frame rate cap.
+    /// Otherwise the animation runs on the next frame.
     pub(crate) fn next_frame_at(&self, frame_time: &FrameTime) -> Option<Instant> {
         let max_fps = self
             .animation
@@ -967,8 +965,8 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(50));
         assert!(simulate_next_frame(&window, cx) > 0);
         let value_before_retargeting = *rendered_values.borrow().last().unwrap();
-        // 50 ms of simulated time moves the spring by about 12 px. A spring that reads the real
-        // clock moves by well under a pixel, or not at all if the frame is quick.
+        // The spring moves about 12 px in 50 ms of simulated time. With the real clock it
+        // moves much less than a pixel or not at all on a fast frame.
         assert!(value_before_retargeting > px(1.0));
         assert!(value_before_retargeting < px(100.0));
 
@@ -1192,8 +1190,8 @@ mod tests {
         assert_deltas_approx_eq(&[0.0, 0.105, 0.21]);
     }
 
-    /// Throttled animations started at different times, as indicators
-    /// mounted one after the other.
+    /// Start throttled animations at different times to simulate indicators appearing one
+    /// after another.
     struct StaggeredThrottledView {
         shown: usize,
         renders: Rc<RefCell<usize>>,
@@ -1311,8 +1309,7 @@ mod tests {
         assert_eq!(*rendered_deltas.borrow(), vec![0.0]);
     }
 
-    /// Animations that run one after the other, recording the stage and value
-    /// each frame draws.
+    /// A sequence of animations that records the stage and value drawn in each frame.
     struct ChainedAnimationView {
         animations: Vec<Animation>,
         rendered: Rc<RefCell<Vec<(usize, f32)>>>,
@@ -1332,10 +1329,10 @@ mod tests {
         }
     }
 
-    /// A window that runs `animations` one after the other, and a function
-    /// that moves the clock by its argument and draws the next frame. That
-    /// function returns how many frames the previous draw asked for, and the
-    /// stage and value (to two places) of the frame drawn last.
+    /// Opens a window that runs `animations` in sequence. The returned function advances the
+    /// clock by the given duration and draws the next frame. It reports the number of frames
+    /// requested by the previous draw, the last stage drawn, and its value to two decimal
+    /// places.
     fn open_chain(
         cx: &mut TestAppContext,
         animations: Vec<Animation>,
@@ -1401,8 +1398,8 @@ mod tests {
             assert_eq!(frame_after(Duration::ZERO), (0, 0, 1.0));
             assert_eq!(frame_after(Duration::from_millis(250)), (1, 1, 0.25));
         }
-        // A repeating one draws its start, as a paint animation of no
-        // duration does.
+        // A repeating animation shows its initial value, just like a zero-duration paint
+        // animation.
         let mut frame_after = open_chain(cx, vec![seconds(0.).repeat()]);
         assert_eq!(frame_after(Duration::ZERO), (0, 0, 0.0));
         assert_eq!(frame_after(Duration::from_millis(100)), (0, 0, 0.0));
@@ -1433,7 +1430,7 @@ mod tests {
         }
     }
 
-    /// A window whose root draws a spinner of its own above a cached view with one.
+    /// A window with one spinner in the root and another in a cached view below it.
     struct PaintRootView {
         pane: Entity<PaintSpinnerView>,
         animation: Animation,
@@ -1507,7 +1504,7 @@ mod tests {
             }
         }
 
-        /// The opacity of each spinner in the frame drawn last, from the top.
+        /// Returns the spinner opacities in the last frame from top to bottom.
         fn spinner_alphas(&self, cx: &mut TestAppContext) -> Vec<f32> {
             self.window
                 .update(cx, |_, window, _| {
@@ -1546,7 +1543,7 @@ mod tests {
             assert_eq!(fixture.advance(cx, Duration::from_millis(100)), 1);
             let alphas = fixture.spinner_alphas(cx);
             assert_eq!(alphas.len(), 2);
-            // The spinner in the cached view turns as the one above it, which is drawn again.
+            // The cached spinner turns in sync with the spinner redrawn above it.
             assert_eq!(alphas[0], alphas[1]);
             seen.push(alphas[0]);
         }
@@ -1560,7 +1557,7 @@ mod tests {
             (seen[0] - 0.1).abs() < 0.05 && (seen[7] - 0.8).abs() < 0.05,
             "{seen:?}"
         );
-        // The effect is worked out once for each spinner in each frame.
+        // Each spinner evaluates its effect once per frame.
         assert_eq!(
             fixture.pane_values.borrow().len(),
             fixture.root_values.borrow().len()
@@ -1592,7 +1589,7 @@ mod tests {
         assert_eq!(fixture.advance(cx, Duration::from_millis(400)), 1);
         assert!(fixture.spinner_alphas(cx)[0] < 0.6);
         assert_eq!(fixture.advance(cx, Duration::from_millis(700)), 1);
-        // It ended in that frame, painted as at its end, and nothing asks for another.
+        // The animation drew its final value in this frame and requested no further frames.
         assert_eq!(fixture.spinner_alphas(cx), [1., 1.]);
         assert_eq!(fixture.advance(cx, Duration::from_millis(100)), 0);
         assert_eq!(fixture.spinner_alphas(cx), [1., 1.]);
@@ -1622,7 +1619,7 @@ mod tests {
                 .unwrap()
         };
 
-        // No frame is asked for. A draw is due when the timer fires.
+        // The animation waits for the timer instead of requesting the next frame.
         assert_eq!(simulate_next_frame(&fixture.window, cx), 0);
         let first = draws(&fixture, cx);
         let first_alphas = fixture.spinner_alphas(cx);
@@ -1633,7 +1630,7 @@ mod tests {
         assert_eq!(second_alphas[0], second_alphas[1]);
         assert!(second_alphas[0] > first_alphas[0] + 0.05);
 
-        // A second of time is ten draws, and the cached view isn't drawn again.
+        // The window draws ten times in one second without redrawing the cached view.
         for _ in 0..1000 {
             cx.executor().advance_clock(Duration::from_millis(1));
             cx.run_until_parked();
@@ -1649,7 +1646,7 @@ mod tests {
     #[gpui::test]
     fn test_frames_stop_when_no_paint_animation_is_running(cx: &mut TestAppContext) {
         let fixture = PaintFixture::open(cx, synced());
-        // The views are drawn without their spinners, but one frame was asked for before.
+        // The spinners requested a frame before the views dropped them.
         fixture.pane.update(cx, |pane, cx| {
             pane.show = false;
             cx.notify();
@@ -1663,7 +1660,7 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(fixture.spinner_alphas(cx).len(), 0);
-        // Frames are asked for once, however many draws there were since.
+        // Multiple draws still produce just one frame request.
         assert_eq!(fixture.advance(cx, Duration::from_millis(100)), 1);
         assert_eq!(fixture.advance(cx, Duration::from_millis(100)), 0);
     }
@@ -1732,7 +1729,7 @@ mod tests {
         }
     }
 
-    /// Where the box is drawn, in logical pixels from the top left, and how opaque it is.
+    /// Returns the box's position in logical pixels from the top left and its opacity.
     fn drawn_box(cx: &mut VisualTestContext) -> (f32, f32, f32) {
         cx.update(|window, _| {
             let scale_factor = window.scale_factor();
@@ -1777,8 +1774,8 @@ mod tests {
         assert_eq!(*renders.borrow(), 1);
         assert_eq!(drawn_box(cx), (0., 0., 1.));
 
-        // The two translations add up, and the opacities multiply, in each frame, and the
-        // cached view is not drawn again.
+        // In each frame the translations add and the opacities multiply. The cached view
+        // doesn't redraw.
         for step in 1..=4 {
             assert_eq!(next_frame(cx, Duration::from_millis(250)), 1);
             let value = step as f32 * 0.25;
@@ -1793,13 +1790,14 @@ mod tests {
         }
         assert_eq!(*renders.borrow(), 1, "the view isn't drawn again");
 
-        // The animations ended in that frame, at the end of the move, and nothing asks for more.
+        // The animations reached the end of the move in this frame and requested no further
+        // frames.
         assert_eq!(next_frame(cx, Duration::from_millis(100)), 1);
         assert_eq!(drawn_box(cx), (100., 40., 0.));
         assert_eq!(next_frame(cx, Duration::from_millis(100)), 0);
         assert_eq!(drawn_box(cx), (100., 40., 0.));
 
-        // Pressing hits the box where it was laid out, and not where it is drawn.
+        // A press hits the box at its layout position rather than its painted position.
         cx.simulate_mouse_down(
             point(px(105.), px(45.)),
             MouseButton::Left,
@@ -1827,7 +1825,7 @@ mod tests {
         let before = drawn_box(cx);
         assert!((before.0 - 50.).abs() < 0.01 && (before.1 - 20.).abs() < 0.01);
 
-        // The view draws, and the animations go on from where they were.
+        // Redrawing the view doesn't restart the animations.
         let pane = root.read_with(cx, |root, _| root.pane.clone());
         pane.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
@@ -1841,14 +1839,15 @@ mod tests {
         assert!((drawn_box(cx).0 - 75.).abs() < 0.01);
     }
 
-    /// A view with a spinner of 10 pixels above its children, which are cached views.
+    /// A view with a 10-pixel spinner above its cached child views.
     struct SpinnerNode {
-        /// Each child and its height, which is that of its spinner and of the views below it.
+        /// Each child's height includes its spinner and all descendants.
         children: Vec<(Entity<SpinnerNode>, f32)>,
     }
 
     impl SpinnerNode {
-        /// A tree of views `depth` deep with its nodes, and its height.
+        /// Builds a tree of depth `depth`, collects the views in `nodes`, and returns the root
+        /// and height.
         fn tree(
             depth: usize,
             nodes: &mut Vec<Entity<SpinnerNode>>,
@@ -1895,8 +1894,8 @@ mod tests {
     struct SpinnerTree {
         root: Entity<SpinnerNode>,
         height: f32,
-        /// How many more spinners are drawn ahead of the tree, which move the records of the
-        /// views below them.
+        /// Number of extra spinners drawn before the tree. They shift the frame records for
+        /// the views below.
         leading: usize,
     }
 
@@ -1911,7 +1910,7 @@ mod tests {
                         .bg(crate::red())
                         .with_paint_animation(("leading", ix), synced(), PaintEffect::opacity)
                 }))
-                // A spinner that is drawn again in every frame, to compare the others with.
+                // Redraw this spinner every frame for comparison.
                 .child(
                     div()
                         .size(px(10.))
@@ -1930,8 +1929,8 @@ mod tests {
         }
     }
 
-    /// Spinners in cached views below cached views turn as they do in a view that is drawn
-    /// again, frame after frame, while views are notified and the window is notified.
+    /// Checks that spinners in nested cached views stay in sync with a spinner drawn from
+    /// scratch in every frame. Both the views and the window receive notifications.
     #[gpui::test]
     fn test_paint_animations_in_nested_cached_views_turn_together(cx: &mut TestAppContext) {
         use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
@@ -1976,8 +1975,8 @@ mod tests {
                             .collect::<Vec<_>>()
                     })
                     .unwrap();
-                // The spinner of the window, and 1 + 2 + 4 + 8 in the views, all at the same point of
-                // the same animation.
+                // The window's spinner and all 1 + 2 + 4 + 8 spinners in the views should be
+                // at the same point in the animation.
                 let leading = window.update(cx, |tree, _, _| tree.leading).unwrap();
                 assert_eq!(
                     alphas.len(),
@@ -1996,7 +1995,7 @@ mod tests {
         }
     }
 
-    /// A view whose spinner is an icon turned by a paint animation.
+    /// A view that spins an icon with a paint animation.
     struct IconView;
 
     impl Render for IconView {
@@ -2042,7 +2041,8 @@ mod tests {
         let at_start = turned(cx);
         assert_eq!(at_start, [[1., 0.], [0., 1.]]);
 
-        // A quarter of a second into a second, a quarter turn.
+        // After a quarter of a second the one-second animation has rotated the icon a quarter
+        // turn.
         cx.executor().advance_clock(Duration::from_millis(250));
         simulate_next_frame(&window, cx);
         let quarter = turned(cx);

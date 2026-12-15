@@ -40,14 +40,14 @@ impl AnyView {
     ///
     /// The rendered subtree is recycled from the previous frame unless
     /// [Context::notify] was called on the backing entity since it was rendered
-    /// (or [Window::refresh] is called, which ignores caching). That holds
-    /// inside another cached view too, when the outer view redraws.
+    /// or [Window::refresh] bypasses the cache. Redrawing an enclosing cached view doesn't
+    /// invalidate this one.
     pub fn cached(self, style: StyleRefinement) -> ViewElement<AnyView> {
         ViewElement::new(self).cached(style)
     }
 
-    /// Embed this view as a cached [`ViewElement`] of measured height, which a list can use for
-    /// its items. See [`Entity::cached_measured`].
+    /// Embeds this view as a cached [`ViewElement`] with a measured height for use as a list
+    /// item. See [`Entity::cached_measured`].
     pub fn cached_measured(self, style: StyleRefinement) -> ViewElement<AnyView> {
         ViewElement::new(self).cached_measured(style)
     }
@@ -238,18 +238,17 @@ impl<T: Render> View for Entity<T> {
 }
 
 impl<T: Render> Entity<T> {
-    /// Embed this entity as a cached [`ViewElement`] whose height is measured from its contents
-    /// and remembered, so that a list can use it for an item of any height.
+    /// Embeds this entity as a cached [`ViewElement`] that measures and remembers the height
+    /// of its contents. Use it for variable-height list items. An animated row in a
+    /// [`list`](crate::list) can then redraw without redrawing every other visible row.
     ///
-    /// `style` gives the view's width, such as `StyleRefinement::default().w_full()`. The first
-    /// time the view is laid out, and whenever the entity is notified or the width it is laid out
-    /// at changes, it renders and is measured. Otherwise it takes the height it measured and is
-    /// reused as [`Entity::cached`] does. The view must be the item itself, the element a list's
-    /// render function returns, because only the root of a layout knows its width. Anywhere else
-    /// it renders in every frame, as an uncached view does.
+    /// Set the width with `style`, for example `StyleRefinement::default().w_full()`. The view
+    /// renders and measures its contents on first layout, when the entity is notified, and
+    /// when the layout width changes. Otherwise it keeps the measured height and reuses the
+    /// view as [`Entity::cached`] does.
     ///
-    /// A row of a [`list`](crate::list) that animates with this redraws alone, instead of
-    /// with every row the list shows.
+    /// Return the view itself from the list's render function. Only the root of a layout knows
+    /// its width. Anywhere else the view renders every frame as if it were uncached.
     #[track_caller]
     pub fn cached_measured(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
         ViewElement::new(self).cached_measured(style)
@@ -258,11 +257,11 @@ impl<T: Render> Entity<T> {
     /// Embed this entity as a cached [`ViewElement`] laid out at `style`.
     ///
     /// The rendered subtree is reused until the entity is notified (or the
-    /// cached bounds / text style change), inside another cached view too,
-    /// when the outer view redraws. Caching requires a definite size:
+    /// cached bounds or text style change). Redrawing an enclosing cached view doesn't
+    /// invalidate this one. Caching requires a definite size because
     /// a cached view is laid out from `style` and is *not* measured from its
-    /// contents. Use [`Entity::cached_measured`] to remember a height measured from
-    /// the contents, and [`ViewElement::new`] (or `.child(entity)`) for the
+    /// contents. Use [`Entity::cached_measured`] to cache the height of the contents. Use
+    /// [`ViewElement::new`] (or `.child(entity)`) for the
     /// uncached case.
     #[track_caller]
     pub fn cached(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
@@ -312,7 +311,7 @@ impl<V: View> ViewElement<V> {
         self
     }
 
-    /// Like [`Self::cached`], with a height measured from the contents. See
+    /// Caches the view like [`Self::cached`] but measures the height of its contents. See
     /// [`Entity::cached_measured`].
     pub(crate) fn cached_measured(mut self, style: StyleRefinement) -> Self {
         self.cached_style = Some(style);
@@ -332,21 +331,20 @@ impl<V: View> IntoElement for ViewElement<V> {
 pub(crate) struct ViewElementState {
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
-    /// The [`Window::frame_number`]s of the frames that `prepaint_range` and
-    /// `paint_range` index. A view is reused only if both are the rendered
-    /// frame's.
+    /// The [`Window::frame_number`] values for `prepaint_range` and `paint_range`. Both must
+    /// refer to the rendered frame for the view to be reused.
     prepaint_frame: u64,
     paint_frame: u64,
     cache_key: ViewElementCacheKey,
     accessed_entities: FxHashSet<EntityId>,
-    /// For a cached view of measured height, what it measured.
+    /// The cached measurement for a view that sizes itself to its contents.
     measured: Option<MeasuredSize>,
 }
 
-/// The height a cached view of measured height took at a width.
+/// A cached view's measured height at a given width.
 #[derive(Clone)]
 struct MeasuredSize {
-    /// The width the view was asked to lay out at.
+    /// The requested layout width.
     available_width: Pixels,
     height: Pixels,
     /// What the layout depended on that is not in the view's own state.
@@ -355,9 +353,8 @@ struct MeasuredSize {
 }
 
 impl ViewElementState {
-    /// Follows a range of the rendered frame, starting at `from`, that this
-    /// view was drawn inside, to `to` in frame `frame_number`, where
-    /// [`Window::reuse_prepaint`] copied it.
+    /// Updates this view's prepaint range after [`Window::reuse_prepaint`] copies the
+    /// enclosing range from `from` to `to` in frame `frame_number`.
     pub(crate) fn follow_reused_prepaint(
         &mut self,
         from: &PrepaintStateIndex,
@@ -371,9 +368,8 @@ impl ViewElementState {
         }
     }
 
-    /// Follows a range of the rendered frame, starting at `from`, that this
-    /// view was painted inside, to `to` in frame `frame_number`, where
-    /// [`Window::reuse_paint`] copied it.
+    /// Updates this view's paint range after [`Window::reuse_paint`] copies the enclosing
+    /// range from `from` to `to` in frame `frame_number`.
     pub(crate) fn follow_reused_paint(
         &mut self,
         from: &PaintIndex,
@@ -551,8 +547,7 @@ fn request_layout_view(
     })
 }
 
-/// The height a cached view of measured height took the last time, if it can be taken again for
-/// a layout `width` wide.
+/// Returns the last measured height if the cached view can reuse it at `width`.
 fn measured_height(
     window: &Window,
     entity_id: EntityId,
@@ -585,9 +580,9 @@ fn measured_height(
     .then_some(measured.height)
 }
 
-/// Lays out a cached view of measured height. A view that is clean and was measured at this width
-/// is a leaf with the height it measured, and renders nothing. Any other view renders now, and
-/// its contents are laid out in a box of `style` whose height is whatever they come to.
+/// Lays out a cached view at its measured height. A clean view already measured at this width
+/// becomes a leaf of that height without rendering again. Otherwise render the view now and
+/// lay out its contents in a box with `style` and a height determined by the contents.
 fn request_layout_measured_view(
     entity_id: EntityId,
     global_id: &GlobalElementId,
@@ -615,8 +610,8 @@ fn request_layout_measured_view(
         return (layout_id, None);
     }
 
-    // The state is made here, so that the accessed entities are known, and finished when the
-    // view is prepainted.
+    // Create the state now to record which entities the view accessed. Finish it during
+    // prepaint.
     window.with_element_state::<ViewElementState, _>(global_id, |_, window| {
         let ((layout_id, element), accessed_entities) = cx.detect_accessed_entities(|cx| {
             let mut element = render(window, cx);
@@ -711,13 +706,13 @@ fn prepaint_view(
                 let content_mask = window.content_mask();
                 let text_style = window.text_style();
                 let frame_number = window.frame_number;
-                // A view that was reused for its height keeps it when it draws again.
+                // A view that reused its measured height keeps it on redraw.
                 let measured = element_state
                     .as_ref()
                     .and_then(|element_state| element_state.measured.clone());
 
-                // A view inside another cached view that redraws is reused too,
-                // unless it was notified itself.
+                // Redrawing an outer cached view reuses the inner one unless it received its
+                // own notification.
                 if let Some(mut element_state) = element_state
                     && element_state.cache_key.bounds == bounds
                     && element_state.cache_key.content_mask == content_mask
@@ -848,7 +843,7 @@ mod tests {
     const GROUP_COUNT: usize = 4;
     const GROUP_HEIGHT: f32 = 40.;
 
-    /// A cached group in a pane, which counts its renders and its clicks.
+    /// A cached group that counts its renders and clicks inside a pane.
     struct Group {
         color: Hsla,
         renders: Rc<Cell<usize>>,
@@ -867,7 +862,7 @@ mod tests {
         }
     }
 
-    /// A cached pane of cached groups, one of which it can hide.
+    /// A cached pane that can hide one of its cached groups.
     struct Pane {
         groups: Vec<Entity<Group>>,
         hidden_group: Option<usize>,
@@ -891,7 +886,7 @@ mod tests {
         }
     }
 
-    /// A cached view holding the pane, so that the groups are two cached views deep.
+    /// Caching the view around the pane puts each group two cached views deep.
     struct Outer {
         pane: Entity<Pane>,
         renders: Rc<Cell<usize>>,
@@ -908,9 +903,8 @@ mod tests {
         }
     }
 
-    /// The window's root. Each time it's notified it draws one more small
-    /// element ahead of the outer view, so the outer view's drawing lands at
-    /// other positions in the frame.
+    /// The window's root. Each notification adds a small element before the outer view to
+    /// shift the position of its drawing records in the frame.
     struct Root {
         outer: Entity<Outer>,
         leading: usize,
@@ -992,7 +986,7 @@ mod tests {
             }
         }
 
-        /// How many times the outer view, the pane and each group rendered.
+        /// Returns render counts for the outer view, the pane, and each group.
         fn renders(&self) -> (usize, usize, Vec<usize>) {
             (
                 self.outer_renders.get(),
@@ -1004,8 +998,7 @@ mod tests {
             )
         }
 
-        /// The groups' backgrounds in the rendered frame, from top to bottom,
-        /// with their tops in pixels.
+        /// Returns the group backgrounds from top to bottom and their top positions in pixels.
         fn painted_groups(&self, cx: &mut TestAppContext) -> Vec<(f32, Background)> {
             self.window
                 .update(cx, |_, window, _| {
@@ -1089,8 +1082,8 @@ mod tests {
     fn nested_views_stay_reusable_while_the_views_around_them_are_reused(cx: &mut TestAppContext) {
         let fixture = Fixture::open(cx);
 
-        // The outer view is reused whole twice, so the groups aren't drawn,
-        // and then each group in turn redraws while the others are reused.
+        // Reuse the whole outer view twice without drawing the groups. Then redraw each group
+        // in turn while reusing the others.
         fixture.notify_root(cx);
         fixture.notify_root(cx);
         assert_eq!(fixture.renders(), (1, 1, vec![1; GROUP_COUNT]));
@@ -1126,7 +1119,7 @@ mod tests {
     fn a_nested_view_hidden_in_the_last_frame_redraws_when_shown(cx: &mut TestAppContext) {
         let fixture = Fixture::open(cx);
 
-        // Hidden, the group is laid out but not painted.
+        // A hidden group still gets laid out but isn't painted.
         fixture.pane.update(cx, |pane, cx| {
             pane.hidden_group = Some(2);
             cx.notify();
@@ -1147,7 +1140,7 @@ mod tests {
         fixture.click_each_group(cx);
     }
 
-    /// A list of accessible items whose third asks to scroll to reveal part of the one above.
+    /// A list of accessible items. The third requests a scroll to reveal part of the second.
     struct AutoscrollList(ListState);
 
     impl Render for AutoscrollList {
@@ -1191,7 +1184,7 @@ mod tests {
         let window = cx.open_window(size(px(100.), px(60.)), {
             let state = state.clone();
             move |window, _| {
-                // Accessibility is active when the first frame, which scrolls, is drawn.
+                // Enable accessibility before the first frame so it covers the scroll.
                 window.a11y.activate_for_test();
                 AutoscrollList(state)
             }
@@ -1213,7 +1206,8 @@ mod tests {
             .into_iter()
             .filter_map(|node| Some((node.label?, node.bounds?.y0)))
             .collect();
-        // Each is where the second drawing put it, the first item 10px above the list.
+        // Check the positions after the second draw. The first item starts 10px above the
+        // list.
         let expected: Vec<_> = (0..4)
             .map(|ix| (format!("item {ix}"), (ix as f64 * 20. - 10.) * scale_factor))
             .collect();
@@ -1275,7 +1269,7 @@ mod tests {
         }
     }
 
-    /// The window's root, which can redraw without its panel.
+    /// The window root can redraw without redrawing its panel.
     struct Shell {
         panel: Entity<Panel>,
         leading: usize,
@@ -1313,8 +1307,7 @@ mod tests {
     }
 
     impl PanelFixture {
-        /// Opens the window and draws it once, with accessibility active
-        /// unless `active` is false.
+        /// Opens the window and draws it once. Accessibility is on unless `active` is false.
         fn open(cx: &mut TestAppContext, active: bool) -> Self {
             let renders = Rc::new(Cell::new(0));
             let clicks = Rc::new(Cell::new(0));
@@ -1350,12 +1343,12 @@ mod tests {
             a11y_tree(self.window.into(), cx)
         }
 
-        /// How many labels the shell has drawn ahead of the panel.
+        /// Returns the number of labels the shell has drawn before the panel.
         fn leading(&self, cx: &mut TestAppContext) -> usize {
             self.window.update(cx, |shell, _, _| shell.leading).unwrap()
         }
 
-        /// Draws the shell again, which reuses the panel.
+        /// Redraws the shell while reusing the panel.
         fn notify_shell(&self, cx: &mut TestAppContext) {
             self.window
                 .update(cx, |shell, _, cx| {
@@ -1392,7 +1385,7 @@ mod tests {
     fn a_reused_cached_view_keeps_its_accessibility_nodes(cx: &mut TestAppContext) {
         let fixture = PanelFixture::open(cx, true);
         let expected = a11y_shape(&fixture.tree(cx));
-        // The window, the shell, the panel, its three items and one label.
+        // Count the window, the shell, the panel, its three items, and one label.
         assert_eq!(expected.len(), 7, "{expected:#?}");
         let renders = fixture.renders.get();
 
@@ -1412,7 +1405,7 @@ mod tests {
             assert_eq!(panel_nodes(&shape), panel_nodes(&expected));
         }
 
-        // The panel redrawn on its own while the shell is reused.
+        // Redraw the panel alone and reuse the shell.
         fixture.panel.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
         assert_eq!(fixture.renders.get(), renders + 1);
@@ -1616,8 +1609,7 @@ mod tests {
         }
     }
 
-    /// A node of the accessibility tree without its id, which differs from one
-    /// window to the next.
+    /// An accessibility node without its window-specific ID.
     #[derive(Debug, PartialEq)]
     struct A11yShape {
         depth: usize,
@@ -1655,8 +1647,7 @@ mod tests {
         shape
     }
 
-    /// Reports accessibility as active, as a screen reader does, and draws the
-    /// window again.
+    /// Activates accessibility as a screen reader would and redraws the window.
     fn activate_a11y(window: AnyWindowHandle, cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, _| {
             window.a11y.activate_for_test();
@@ -1737,8 +1728,8 @@ mod tests {
         node
     }
 
-    /// Changes random parts of a tree of cached views, frame after frame, and
-    /// compares each frame with the same tree drawn from scratch.
+    /// Changes random parts of a tree of cached views each frame and compares the result with
+    /// the same tree drawn from scratch.
     #[gpui::test]
     fn nested_views_draw_what_a_fresh_window_draws(cx: &mut TestAppContext) {
         const WINDOW_SIZE: f32 = 400.;
@@ -1810,7 +1801,7 @@ mod tests {
     struct TextRow {
         words: usize,
         color: Hsla,
-        /// Words added by something outside the row's state, which doesn't notify it.
+        /// Words from outside the row's state. Changes don't notify the row.
         extra_words: Rc<Cell<usize>>,
         renders: Rc<Cell<usize>>,
     }
@@ -1831,9 +1822,9 @@ mod tests {
     enum RowCaching {
         /// The rows are elements of the view that has the list.
         Plain,
-        /// Each row is its own view, cached at a height it measures.
+        /// Each row caches its own view at its measured height.
         Measured,
-        /// Each row is its own view in a box of the list, which isn't the item itself.
+        /// Each list item is a box around a separate row view rather than the view itself.
         MeasuredInABox,
     }
 
@@ -1842,7 +1833,7 @@ mod tests {
         rows: Vec<Entity<TextRow>>,
         caching: RowCaching,
         text_size: Pixels,
-        /// The width of the box the list is in, which isn't the window's.
+        /// The width of the box around the list differs from the window width.
         width: Pixels,
         extra_words: Rc<Cell<usize>>,
         renders: Rc<Cell<usize>>,
@@ -2084,8 +2075,8 @@ mod tests {
     fn a_refresh_measures_the_rows_again(cx: &mut TestAppContext) {
         let fixture = ListFixture::open(cx, RowCaching::Measured, 6);
         let plain = ListFixture::open(cx, RowCaching::Plain, 6);
-        // The rows change without being notified, as when they read something a notification
-        // doesn't reach, and only a refresh draws them again.
+        // The rows read data that can change without notifying them. Only a refresh makes them
+        // redraw.
         for extra_words in [9, 0, 4] {
             for fixture in [&fixture, &plain] {
                 fixture.extra_words.set(extra_words);

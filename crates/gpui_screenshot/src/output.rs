@@ -13,9 +13,9 @@ use sha2::{Digest as _, Sha256};
 pub const UPDATE_VAR: &str = "UPDATE_GOLDENS";
 /// Set to print every image the harness writes to stdout as a [`PRINT_MARKER`] line.
 pub const PRINT_VAR: &str = "PRINT_SCREENSHOTS";
-/// Starts each printed line: `GPUI-SCREENSHOT <sha256> <path> <base64 PNG>`, with the path
-/// relative to the workspace root (the nearest folder above the file with a `Cargo.lock`).
-/// `script/screenshots-from-log` turns the lines back into files.
+/// The prefix of each printed line (`GPUI-SCREENSHOT <sha256> <path> <base64 PNG>`). The path
+/// is relative to the workspace root (the nearest parent directory with a `Cargo.lock`). Use
+/// `script/screenshots-from-log` to restore the files.
 pub const PRINT_MARKER: &str = "GPUI-SCREENSHOT";
 
 /// The PNG text keyword that records which adapter drew an image.
@@ -25,7 +25,7 @@ pub(crate) fn flag(name: &str) -> bool {
     env::var_os(name).is_some_and(|value| !value.is_empty() && value != "0")
 }
 
-/// An image read back from a PNG, with the adapter recorded in it, if any.
+/// An image decoded from a PNG and its recorded adapter, if any.
 pub(crate) struct Decoded {
     pub image: RgbaImage,
     pub source: Option<String>,
@@ -61,7 +61,8 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<Decoded> {
     Ok(Decoded { image, source })
 }
 
-/// Writes `bytes` to `path`, creating its folders, and prints it when [`PRINT_VAR`] is set.
+/// Writes `bytes` to `path` and creates any missing directories. Also prints the image if
+/// [`PRINT_VAR`] is set.
 pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -93,14 +94,15 @@ fn print(path: &Path, bytes: &[u8]) {
         "\n{PRINT_MARKER} {digest} {} {data}\n",
         workspace_relative(path).display()
     );
-    // Straight to the process's stdout: the test harness captures `print!`, and would show the
-    // line only for failing tests.
+    // Write directly to stdout because the test harness captures `print!` and would show the
+    // line only on failure.
     let mut stdout = io::stdout().lock();
     stdout.write_all(line.as_bytes()).ok();
     stdout.flush().ok();
 }
 
-/// `path` relative to the nearest folder above it that has a `Cargo.lock`, else `path` itself.
+/// Returns `path` relative to the nearest parent directory with a `Cargo.lock`, or `path`
+/// itself if none exists.
 fn workspace_relative(path: &Path) -> PathBuf {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     path.ancestors()

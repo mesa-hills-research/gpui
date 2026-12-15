@@ -12,16 +12,14 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Debug info is most of a build's disk footprint and a large share of its
-  # link time, and nothing in CI reads it. Leaving it out keeps the dependency
-  # caches small enough to stay under the repository's 10 GB cache limit.
+  # CI doesn't use debug info. Omitting it saves most of the build's disk
+  # space, cuts link time, and keeps dependency caches under the 10 GB limit.
   CARGO_PROFILE_DEV_DEBUG: 0
 
 # The `test` job relies on the dependency cache that
 # `actions-rust-lang/setup-rust-toolchain` installs (Swatinem/rust-cache).
-# Only `main` saves caches. Pull requests restore the closest `main` cache
-# through rust-cache's prefix fallback, so they never crowd `main`'s caches
-# out of the 10 GB limit.
+# Only `main` saves caches. Pull requests use rust-cache's prefix fallback
+# to restore the closest `main` cache without evicting it.
 jobs:
   fmt:
     name: Format
@@ -32,9 +30,8 @@ jobs:
         with:
           components: rustfmt
           cache: false
-      # mhr-gpui-macros holds code the release tooling generates, which
-      # rustfmt would rewrite and later imports from upstream would then
-      # conflict with (docs/upstream.md).
+      # Skip generated files in mhr-gpui-macros to avoid merge conflicts
+      # on the next upstream import (docs/upstream.md).
       - name: Check formatting
         run: |
           packages=$(cargo metadata --no-deps --format-version 1 | jq -j '
@@ -62,8 +59,8 @@ jobs:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       # Replaces the system `ld` on Linux and is a no-op elsewhere.
       - uses: rui314/setup-mold@v1
-      # Headers for GPUI's Linux platform, and lavapipe, the software Vulkan
-      # driver the screenshot tests draw with.
+      # GPUI needs the Linux headers. Screenshot tests use Mesa's
+      # lavapipe software Vulkan driver.
       - name: Install system dependencies
         if: ${{ runner.os == 'Linux' }}
         run: |
@@ -71,8 +68,8 @@ jobs:
           sudo apt-get install -y \
             libfontconfig-dev libwayland-dev libxkbcommon-x11-dev \
             libvulkan1 mesa-vulkan-drivers
-      # mhr-gpui-apple's build script compiles its shaders with Xcode's Metal
-      # compiler, which Xcode 26 installs as a separate component.
+      # mhr-gpui-apple builds shaders with the Metal compiler. Xcode 26
+      # ships it as a separate component.
       - name: Install the Metal toolchain
         if: ${{ runner.os == 'macOS' }}
         run: |
@@ -80,14 +77,12 @@ jobs:
             xcodebuild -downloadComponent MetalToolchain
             xcrun -sdk macosx metal --version
           fi
-      # Clippy type-checks every crate it lints, so it stands in for
-      # `cargo check`. `--all-targets` adds the tests, examples and benchmarks.
+      # Clippy includes type checks, so a separate `cargo check` is redundant.
+      # `--all-targets` adds the tests, examples, and benchmarks.
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- --deny warnings
-      # `--tests` leaves out the examples, which clippy builds, and the doc
-      # tests, where mhr-gpui-mobile's are sketches that don't compile.
-      # `--no-fail-fast` runs the tests of every crate even after one fails, so
-      # one run shows every failure.
+      # `--tests` skips the examples Clippy builds and the doctests.
+      # Some mhr-gpui-mobile doctests don't compile.
       - name: Test
         run: cargo test --workspace --tests --locked --no-fail-fast
       - name: Upload screenshot failures

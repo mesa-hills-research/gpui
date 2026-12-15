@@ -412,18 +412,19 @@ impl StyledText {
         }
     }
 
-    /// Trims the element's box to its text's ink, as CSS's `text-box-trim` trims a box to
-    /// `text-box-edge: cap alphabetic`, so that alignment, gaps and padding measure from what it
-    /// paints. The box runs from the cap top of the first line to the baseline of the last, and
-    /// for a single start-aligned line, across from its first glyph's ink to its last's. A line
-    /// with no glyph in the text's own fonts, such as one in Chinese or a lone emoji, runs from
-    /// the top to the bottom of its glyphs' ink instead.
+    /// Trims the element's box to the text so alignment, gaps, and padding are measured from the
+    /// ink. This works like CSS `text-box-trim` with `text-box-edge: cap alphabetic`.
     ///
-    /// The box is measured from the lines as shaped, wrapped and truncated, and its painting
-    /// and hit testing move with it. Its height is a whole, even number of device pixels, so that
-    /// it centres on a pixel boundary like other even boxes, with its ink centred in it to within
-    /// half a device pixel and its last baseline on its bottom edge. Glyphs reach past the box,
-    /// so an ancestor that hides its overflow vertically clips them.
+    /// The box extends from the top of the capitals on the first line to the baseline of the
+    /// last. If a line uses only fallback fonts, for example for Chinese text or a lone emoji,
+    /// its edges follow the top and bottom of the ink instead. For a single left-aligned line
+    /// with wrapping disabled, the sides also trim to the first and last visible glyphs.
+    ///
+    /// Measurement comes after shaping, wrapping, and truncation. Painting and hit testing move
+    /// with the box. The height is an even number of device pixels so the box centers on a pixel
+    /// boundary. The ink stays within half a device pixel of center and the last baseline aligns
+    /// with the bottom edge for text in the requested fonts. Glyphs can extend beyond the box.
+    /// An ancestor that hides vertical overflow will clip them.
     pub fn text_box_trim(mut self) -> Self {
         self.text_box_trim = true;
         self
@@ -654,9 +655,8 @@ struct TextLayoutInner {
     /// How far the lines' ink sits inside the box they would fill, when the text style trims the
     /// text's box to it. The element's box is that much smaller on each side.
     ink_insets: Edges<Pixels>,
-    /// The layout this one replaced, kept for when the text is measured at
-    /// that layout's wrap width again. Layout often asks for the text's
-    /// natural width and then lays it out at a narrower width.
+    /// The previous layout can be reused if the same wrap width comes up again. Layout often
+    /// measures the natural width before laying out the text at a narrower width.
     replaced: Option<Box<TextLayoutInner>>,
 }
 
@@ -940,17 +940,16 @@ impl TextLayout {
         self.paint_lines(TextPaintPass::Foreground, &[], window, cx)
     }
 
-    /// Paints the glyphs and decorations of the text like [`Self::paint_foreground`], with the
-    /// glyphs in each of `colors`' ranges in its color. The ranges are UTF-8 byte offsets into
-    /// the whole text as laid out, counting the newline between two lines as one byte. Where
-    /// ranges overlap, the later one wins. An empty or reversed range colors nothing, and neither
-    /// does the part of a range past the end of the text. A glyph that draws several characters,
-    /// such as a ligature, takes the color of its first one, and color emoji keep their own
-    /// colors.
+    /// Paints glyphs and decorations like [`Self::paint_foreground`] but overrides the glyph
+    /// colors in the ranges given by `colors`. Each range uses UTF-8 byte offsets from the start
+    /// of the laid-out text. A newline between lines counts as one byte.
     ///
-    /// Only the glyphs change color. Underlines, strikethroughs and run backgrounds keep the
-    /// colors of their runs, and the text is painted from its layout as it is, so this never
-    /// shapes the text again and the text keeps its widths and wrapping.
+    /// Later ranges take precedence where ranges overlap. Empty and reversed ranges have no
+    /// effect. Any part of a range past the end of the text is ignored. A glyph that represents
+    /// several characters takes the color of the first one. Color emoji keep their own colors.
+    ///
+    /// Underlines, strikethroughs, and backgrounds keep their run colors. Painting reuses the
+    /// layout without reshaping the text, so widths and wrapping stay the same.
     pub fn paint_foreground_with_colors(
         &self,
         colors: &[(Range<usize>, Hsla)],
@@ -961,8 +960,8 @@ impl TextLayout {
         self.paint_lines(TextPaintPass::Foreground, &colors, window, cx)
     }
 
-    /// Paints the lines for `pass`, with the glyph colors of `colors`, which are sorted by start
-    /// and don't overlap.
+    /// Paints the lines for `pass` using the glyph colors in `colors`. The ranges must be sorted
+    /// by start and must not overlap.
     fn paint_lines(
         &self,
         pass: TextPaintPass,
@@ -1010,7 +1009,7 @@ impl TextLayout {
                 .log_err();
             }
             line_origin.y += line.size(line_height).height;
-            // Lines are split at a newline, which is one byte.
+            // Count one byte for the newline between lines.
             line_start = line_end + 1;
         }
         Ok(())
@@ -1170,14 +1169,14 @@ impl TextLayout {
 /// The most fallback glyphs of a line whose ink [`text_box_insets`] measures.
 const MAX_INK_GLYPHS: usize = 128;
 
-/// How far the ink of laid-out `lines` sits inside the `size` they fill from the top and the
-/// bottom, for [`StyledText::text_box_trim`], in whole device pixels.
+/// Returns the top and bottom insets for [`StyledText::text_box_trim`] in whole device pixels.
+/// The insets measure the space between the edges of `size` and the ink of the laid-out `lines`.
 ///
-/// A line with a visible glyph in one of the `runs`' own fonts runs from its painted cap height to
-/// its baseline. A line set in fallback fonts alone runs from the top to the bottom of its glyphs'
-/// ink. The bottom inset is the nearest device pixel, and the top one leaves an even number of
-/// device pixels between them, so that every trimmed box centres on a pixel boundary with its ink
-/// centred in it to within half a device pixel.
+/// If any visible glyph uses a font requested by `runs`, measure from the painted cap height to
+/// the baseline. For a line in fallback fonts alone, use the top and bottom of the ink. Round
+/// the bottom inset to the nearest device pixel and adjust the top inset to leave an even
+/// height. The box then centers on a pixel boundary with the ink within half a device pixel of
+/// center.
 fn text_box_vertical_insets(
     lines: &[WrappedLine],
     runs: &[TextRun],
@@ -1192,8 +1191,8 @@ fn text_box_vertical_insets(
     let scale_factor = window.scale_factor();
     let own_fonts = own_fonts(runs, window);
     let device = |length: Pixels| length.as_f32() * scale_factor;
-    // The baseline's device row from the top of a line box on a whole device pixel, where a
-    // window paints the glyphs.
+    // The window paints the baseline on this device pixel row relative to the top of the line
+    // box.
     let baseline = |line: &WrappedLine| {
         let layout = &line.layout.unwrapped_layout;
         let offset = (line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
@@ -1215,15 +1214,15 @@ fn text_box_vertical_insets(
     (px(top / scale_factor), px(bottom / scale_factor))
 }
 
-/// The fonts the `runs` ask for, as opposed to those the text system falls back to.
+/// Fonts requested by `runs`, excluding fallbacks.
 fn own_fonts(runs: &[TextRun], window: &Window) -> SmallVec<[FontId; 2]> {
     runs.iter()
         .map(|run| window.text_system().resolve_font(&run.font))
         .collect()
 }
 
-/// Where the ink of a laid-out line of `text` starts and ends, from the line's start: the ink of
-/// its first and last visible glyphs. `None` for a line with nothing to show.
+/// Returns the ink edges of the first and last visible glyphs relative to the start of the line
+/// of `text`. Returns `None` if nothing is visible.
 fn ink_extent(
     layout: &crate::LineLayout,
     text: &str,
@@ -1254,9 +1253,9 @@ fn ink_extent(
     Some((left, right))
 }
 
-/// Where the ink of a laid-out line of `text` starts, from the line's start, and how wide it is,
-/// each rounded to a device pixel: from its first visible glyph's ink to its last's, spaces
-/// around them left out. `None` for a line with nothing to show.
+/// Returns the ink offset from the start of the line of `text` and the ink width. Rounds the
+/// first and last visible edges to device pixels and excludes leading and trailing spaces.
+/// Returns `None` if nothing is visible.
 fn side_ink(
     layout: &crate::LineLayout,
     text: &str,
@@ -1270,9 +1269,8 @@ fn side_ink(
     Some((snap(left), (snap(right) - snap(left)).max(px(0.))))
 }
 
-/// Rounds the insets at the two ends of a span `length` device pixels long: `exact` to the
-/// nearest pixel, and `other` to keep the span between them even and its ink as near its centre
-/// as that allows, which is within half a pixel.
+/// Rounds the insets of a span of `length` device pixels. Round `exact` to the nearest pixel and
+/// adjust `other` to leave an even span with the ink centered to within half a pixel.
 fn snap_span(exact: f32, other: f32, length: f32) -> (f32, f32) {
     let exact_snapped = exact.round();
     // The other inset with the same rounding error keeps the ink centred.
@@ -1282,8 +1280,8 @@ fn snap_span(exact: f32, other: f32, length: f32) -> (f32, f32) {
     (exact_snapped, other_snapped)
 }
 
-/// The glyphs of visual row `row` of a wrapped line, with their runs' fonts and their x from the
-/// row's start.
+/// Returns the glyphs in visual row `row` of a wrapped line with their run fonts and x positions
+/// relative to the start of the row.
 fn row_glyphs(
     line: &WrappedLine,
     row: usize,
@@ -1329,9 +1327,9 @@ fn visible(text: &str, index: usize) -> bool {
         .is_some_and(|ch| !ch.is_whitespace())
 }
 
-/// The top and bottom of the ink of visual row `row` of `line`, from its baseline with y growing
-/// down: its painted cap height and its baseline when a visible glyph is in one of `own_fonts`,
-/// otherwise the top and bottom of its visible glyphs' ink.
+/// Returns the ink's top and bottom relative to the baseline of visual row `row` of `line`.
+/// Positive y points down. If a visible glyph uses one of `own_fonts`, return the painted cap
+/// height and baseline. Otherwise use the top and bottom of the visible glyphs' ink.
 fn row_ink(
     line: &WrappedLine,
     row: usize,
@@ -1359,7 +1357,7 @@ fn row_ink(
             .log_err()
             .flatten()
         {
-            // Shaping can move a glyph off the baseline, as it does marks.
+            // Shaping can shift glyphs such as marks off the baseline.
             let (top, bottom) = (
                 ink.top() + glyph.position.y,
                 ink.bottom() + glyph.position.y,
@@ -1758,8 +1756,7 @@ mod tests {
         });
     }
 
-    /// Draws the same `StyledText` every frame, as an element that keeps its
-    /// layout from one frame to the next does.
+    /// Draws the same `StyledText` each frame to simulate an element that retains its layout.
     struct RetainedText(Rc<RefCell<StyledText>>);
 
     impl IntoElement for RetainedText {
@@ -1830,8 +1827,7 @@ mod tests {
         }
     }
 
-    /// A message at the right of the window, as wide as its text up to half
-    /// the window.
+    /// A right-aligned message that fits its text up to half the window width.
     struct MessageView {
         text: Rc<RefCell<StyledText>>,
     }
@@ -1903,11 +1899,12 @@ mod tests {
     /// The glyph a [`LigatureTextSystem`] draws for "fi".
     const FI_LIGATURE: GlyphId = GlyphId(1);
 
-    /// A text system whose font draws "fi" as one glyph narrower than the two letters, as fonts
-    /// with ligatures do, when both letters are in one font run. Every other character is a
-    /// glyph 8px wide whose id is the character, and Hebrew words come from right to left,
-    /// against byte order. It counts the lines it shapes, and rasterizes each glyph as wide as
-    /// its id, so a test can tell which glyph a sprite draws.
+    /// A test text system that shapes “fi” into a single narrower ligature when the letters
+    /// share a font run. Each other character produces an 8px glyph with the character as its
+    /// ID. Hebrew words run right to left in reverse byte order.
+    ///
+    /// The system counts the lines it shapes. Each glyph's raster width equals its ID so tests
+    /// can identify the glyph from its sprite.
     #[derive(Default)]
     struct LigatureTextSystem {
         shaped: AtomicUsize,
@@ -2133,9 +2130,9 @@ mod tests {
     /// What a frame of a [`ColoredTextView`] drew.
     #[derive(Debug, PartialEq)]
     struct DrawnText {
-        /// The glyph id, top, left and color of each glyph sprite, in reading order.
+        /// Glyph sprite IDs, top and left positions, and colors in reading order.
         glyphs: Vec<(u32, f32, f32, Hsla)>,
-        /// The bounds, color and waviness of each underline and strikethrough.
+        /// Bounds, color, and waviness of each underline and strikethrough.
         lines: Vec<(Bounds<ScaledPixels>, Hsla, PaddedBool32)>,
         /// The bounds and color of each run background.
         backgrounds: Vec<(Bounds<ScaledPixels>, Background)>,
@@ -2201,8 +2198,8 @@ mod tests {
         }
     }
 
-    /// The color of each glyph of `lines`, in the order they are drawn: that of the last of
-    /// `colors` holding the glyph's first byte, or else that of its run.
+    /// Returns glyph colors for `lines` in drawing order. Use the last range in `colors`
+    /// containing the glyph's first byte, or the run color if none matches.
     fn expected_glyph_colors(
         lines: &[Arc<WrappedLineLayout>],
         runs: &[TextRun],
@@ -2264,7 +2261,7 @@ mod tests {
         );
         let cx = &mut cx;
 
-        // Plain text, an underlined link, a newline, text on a background and struck-out text.
+        // Plain text, an underlined link, a newline, text on a background, and struck-out text.
         let text = "fine fish fit\nfifty files";
         let run = plain_run;
         let runs = vec![
@@ -2292,11 +2289,11 @@ mod tests {
         ];
         let purple = hsla(0.8, 1., 0.5, 1.);
         let colors = vec![
-            // From the "i" of a ligature, which keeps the color of its "f".
+            // Start at the “i” of a ligature. The glyph keeps the color of the “f”.
             (1..3, green()),
             // Across the wrap after "fish " and into the link.
             (5..12, blue()),
-            // Over the one before, which it wins.
+            // This range takes precedence over the previous one.
             (8..9, green()),
             // From the middle of the link's ligature across the newline.
             (11..17, purple),
@@ -2323,7 +2320,7 @@ mod tests {
         );
         assert_eq!(colored_lines[0].wrap_boundaries.len(), 1);
         assert_eq!(placed(&colored.glyphs), placed(&plain.glyphs));
-        // The underline, the strikethrough and the background keep their colors.
+        // The underline, strikethrough, and background keep their colors.
         assert_eq!(colored.lines, plain.lines);
         assert_eq!(colored.lines.len(), 2);
         assert_eq!(colored.backgrounds, plain.backgrounds);
@@ -2474,22 +2471,24 @@ mod text_box_trim_tests {
         size,
     };
 
-    /// A font whose capitals are 7 px tall at 10 px, with a bearing of 1.6 px on each side of
-    /// their 8 px advance: their ink covers 0.4 of the pixel columns at either edge of their
-    /// raster, which starts 1 px into the advance and is 6 px wide.
+    /// A font with 7 px capitals at 10 px. Each capital has an 8 px advance and 1.6 px side
+    /// bearings. The raster starts 1 px into the advance and spans 6 px. Ink covers 40% of the
+    /// first and last pixel columns.
     const LATIN: FontId = FontId(0);
-    /// A fallback font for Chinese, with a taller ascent, whose glyphs' ink runs from 9 px above
-    /// the baseline to 1 below at 10 px.
+    /// A Chinese fallback font with a taller ascent. At 10 px the ink extends from 9 px above
+    /// the baseline to 1 px below it.
     const CJK: FontId = FontId(1);
-    /// A fallback font for emoji, whose glyphs' ink runs from 9 px above to 2 below at 10 px.
+    /// An emoji fallback font. At 10 px the ink extends from 9 px above the baseline to 2 px
+    /// below it.
     const EMOJI: FontId = FontId(2);
-    /// A fallback font for Arabic, whose letters' ink runs 5 px up from the baseline at 10 px,
-    /// and whose fatha, a mark 2 px tall, shaping raises 6 px off the baseline.
+    /// An Arabic fallback font. At 10 px the letters extend 5 px above the baseline. Shaping
+    /// raises the 2 px fatha mark 6 px above the baseline.
     const ARABIC: FontId = FontId(3);
     const FATHA: char = '\u{064e}';
 
-    /// A text system that sets Latin text in [`LATIN`], Chinese in [`CJK`] and emoji in
-    /// [`EMOJI`], with ascents of 8, 11 and 9 px and descents of 2, 3 and 3 px at 10 px.
+    /// A test text system that uses [`LATIN`] for Latin, [`CJK`] for Chinese, and [`EMOJI`] for
+    /// emoji. At 10 px the respective ascents are 8, 11, and 9 px and the descents are 2, 3, and
+    /// 3 px.
     struct InkTextSystem;
 
     fn font_of(ch: char) -> FontId {
@@ -2581,8 +2580,8 @@ mod text_box_trim_tests {
             }
             let mut pixels = vec![255; width * height];
             if params.font_id == LATIN {
-                // A Latin glyph's ink covers 0.4 of its raster's first and last columns, which
-                // are as many device pixels wide as the scale.
+                // Ink covers 40% of each edge column of a Latin glyph's raster. At 10 px each
+                // column is one logical pixel wide before rounding to device pixels.
                 let edge = (params.scale_factor * params.font_size.as_f32() / 10.).round() as usize;
                 for row in pixels.chunks_mut(width) {
                     for x in (0..edge).chain(width.saturating_sub(edge)..width) {
@@ -2684,8 +2683,8 @@ mod text_box_trim_tests {
         }
     }
 
-    /// What a frame of a [`TrimmedView`] drew: the text element's bounds, and the top, bottom,
-    /// left and right of each glyph's sprite, in reading order.
+    /// The text bounds in one frame of a [`TrimmedView`] and the top, bottom, left, and right
+    /// edges of each glyph sprite in reading order.
     fn draw(
         text: &str,
         width: f32,
@@ -2738,8 +2737,8 @@ mod text_box_trim_tests {
             .unwrap()
     }
 
-    /// Asserts the box's sides are within half a device pixel of the ink of `glyphs`, whose
-    /// first and last columns are 0.4 covered.
+    /// Checks that the sides of the box fall within half a device pixel of the ink. Ink covers
+    /// 40% of the first and last columns of `glyphs`.
     fn assert_sides_at_ink(
         bounds: Bounds<Pixels>,
         glyphs: &[(f32, f32, f32, f32)],
@@ -2846,9 +2845,9 @@ mod text_box_trim_tests {
         let inside = point(px(left + 2.), px(top + 2.));
         assert_eq!(layout.index_for_position(inside), Ok(3));
         let position = layout.position_for_index(4).unwrap();
-        // A glyph's ink starts 1 px into its advance, which starts where its index is.
+        // The index marks the start of the advance. The ink begins 1 px later.
         assert_eq!(position.x, px(glyphs[3].2 - 1.));
-        // The position is the top of the row's line box, which holds the glyph.
+        // The y position marks the top of the line box containing the glyph.
         assert!(position.y < px(top) && position.y + px(20.) > px(bottom));
         // Above the trimmed box, but within the first row's line box, is the first row.
         let above = point(bounds.left() + px(2.), bounds.top() - px(3.));
@@ -2888,8 +2887,8 @@ mod text_box_trim_tests {
 
     #[test]
     fn text_whose_ink_fits_shows_whole_though_its_spaces_dont() {
-        // About 13 px of ink, alone and between 20 px of spaces, in a box as wide as the ink,
-        // which its bearings and spaces don't fit.
+        // Test about 13 px of ink with and without 20 px of surrounding spaces. The box fits the
+        // ink but not the bearings or spaces.
         let spaces = " ".repeat(10);
         let text = format!("{spaces}HH{spaces}");
         for text in [text.as_str(), "HH"] {

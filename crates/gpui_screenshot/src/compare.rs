@@ -1,6 +1,6 @@
 use image::{Rgba, RgbaImage};
 
-/// How far an image may stray from its golden and still match. The default is an exact match.
+/// The allowed difference between an image and its golden. The default requires an exact match.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tolerance {
     /// The largest difference allowed in any channel of a pixel, from 0 to 255.
@@ -31,9 +31,9 @@ impl Tolerance {
 pub struct Difference {
     pub expected_size: (u32, u32),
     pub actual_size: (u32, u32),
-    /// Pixels with any channel differing at all.
+    /// The number of pixels with a difference in any channel.
     pub changed: usize,
-    /// Pixels with a channel differing by more than the tolerance's `channel`.
+    /// The number of pixels with at least one channel over the `channel` tolerance.
     pub over: usize,
     /// The largest difference in any channel of any pixel.
     pub max_channel: u8,
@@ -44,14 +44,14 @@ impl Difference {
         self.expected_size == self.actual_size
     }
 
-    /// Whether the images match within `tolerance`, the one they were compared with.
+    /// Returns whether the images match within the `tolerance` used to compare them.
     pub fn within(&self, tolerance: Tolerance) -> bool {
         self.same_size() && self.over <= tolerance.pixels
     }
 }
 
-/// Compares `actual` with `expected` pixel by pixel. Images of different sizes count every pixel
-/// as changed.
+/// Compares `actual` and `expected` pixel by pixel. If the sizes differ, every pixel of
+/// `actual` counts as changed.
 pub fn compare(expected: &RgbaImage, actual: &RgbaImage, tolerance: Tolerance) -> Difference {
     let mut difference = Difference {
         expected_size: expected.dimensions(),
@@ -80,9 +80,9 @@ pub fn compare(expected: &RgbaImage, actual: &RgbaImage, tolerance: Tolerance) -
     difference
 }
 
-/// An image that shows where `actual` differs from `expected`: pixels over the tolerance in red,
-/// pixels within it in amber, and the rest of `expected` faded, for context. `None` when the
-/// sizes differ.
+/// Returns a diff image of `actual` and `expected`, or `None` if the sizes differ. Pixels over
+/// the tolerance appear in red and changes within it in amber. The rest of `expected` fades to
+/// gray for context.
 pub fn diff_image(
     expected: &RgbaImage,
     actual: &RgbaImage,

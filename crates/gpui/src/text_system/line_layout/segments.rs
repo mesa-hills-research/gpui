@@ -1,14 +1,10 @@
-//! Shaping a long line in segments.
+//! Shaping a long paragraph as one line takes time proportional to its length on every edit. A
+//! streaming reply would have to reshape the whole paragraph with each new word.
 //!
-//! Shaping a long plain paragraph as one line costs time in proportion to its length, every time
-//! its text changes. A paragraph that grows by a word, as a streamed reply does, would shape all of
-//! its text again for each word. When the platform shapes each word on its own, a line cut after a
-//! space can be shaped in pieces, and the layout of the pieces put side by side is the layout of
-//! the line. Each piece is cached by its text, its font size and its font runs, so a change shapes
-//! the pieces it touches and takes the others from the cache.
-//!
-//! Where to cut depends on the text around the cut alone, so that a change moves the cuts near it
-//! and leaves the others where they were.
+//! On platforms that shape words independently, we can split a line after spaces and lay out the
+//! pieces side by side without changing the result. Each segment is cached by text, font size,
+//! and font runs. Nearby words determine where to split so an edit usually leaves distant
+//! segments intact. Only changed segments need shaping.
 
 use super::{AsCacheKeyRef, CacheKey, CacheKeyRef, FontRun, LineLayout, ShapedGlyph, ShapedRun};
 use crate::{Pixels, SharedString, point};
@@ -25,24 +21,23 @@ const MIN_SEGMENT_LEN: usize = 128;
 /// A segment ends at the first place to cut after it reaches this length.
 const MAX_SEGMENT_LEN: usize = 2048;
 
-/// A place to cut is used when the hash of the two words before it begins with this many zero
-/// bits, which is one place in 32 on average.
+/// Required number of leading zero bits in the hash of the preceding two words. On average one
+/// in 32 candidate boundaries passes this check.
 const CUT_BITS: u32 = 5;
 
 /// The glyphs of the cached segments are kept up to this many, about 8 MiB.
 const MAX_CACHED_GLYPHS: usize = 1 << 18;
 
-/// Where to cut `text` into segments, as byte offsets inside the text in increasing order.
+/// Returns the segment boundaries in `text` as byte offsets in increasing order. Returns `None`
+/// for a short line or one with no suitable boundary.
 ///
-/// Returns `None` when the text is short, has no place to cut, or has characters whose layout
-/// depends on the text around them in more than the word before them. Those are right-to-left
-/// text and bidirectional controls, which reorder across words, and tabs and other control
-/// characters, whose width depends on where in the line they fall.
+/// Shape the whole line if layout depends on more than the neighboring word. Right-to-left text
+/// and bidirectional controls can reorder text across words. The width of tabs and other control
+/// characters can depend on their position in the line.
 ///
-/// A cut falls after a space, before a character that starts a word and that a line may break
-/// before. Cutting there changes nothing in the text system's choice of fonts for the characters
-/// on either side, since a space is in the primary font. The text system shapes the word before
-/// the space and the word after it on their own either way.
+/// Split after a space and before a character that can start a word and allow a line break
+/// before it. The space uses the primary font, so splitting there preserves the choice of fonts
+/// on either side. The text system shapes the two words independently either way.
 pub(super) fn cut_points(text: &str) -> Option<Vec<usize>> {
     if text.len() < MIN_LINE_LEN {
         return None;
@@ -92,7 +87,7 @@ pub(super) fn cut_points(text: &str) -> Option<Vec<usize>> {
 
 const WORD_HASH_SEED: u32 = 0x811c_9dc5;
 
-/// Whether the words before a place to cut, as hashes, make it one to cut at.
+/// Returns whether the hashes of the two preceding words select this boundary.
 fn is_cut(previous_word_hash: u32, prior_word_hash: u32) -> bool {
     let hash = (previous_word_hash ^ prior_word_hash.rotate_left(13)).wrapping_mul(0x9e37_79b1);
     hash >> (u32::BITS - CUT_BITS) == 0
@@ -102,14 +97,14 @@ fn hash_character(hash: u32, character: char) -> u32 {
     (hash ^ character as u32).wrapping_mul(0x0100_0193)
 }
 
-/// Whether a line may break before `character` after a space, and the character doesn't join the
-/// space in shaping. These are the letters and digits of scripts shaped one character to a glyph,
-/// and the punctuation that opens a word.
+/// Returns whether a line can break before `character` after a space without the character
+/// joining the space during shaping. Accept letters and digits in scripts that shape one glyph
+/// per character and punctuation that opens a word.
 fn starts_word(character: char) -> bool {
     match character {
         'a'..='z' | 'A'..='Z' | '0'..='9' => true,
         '(' | '[' | '{' | '"' | '\'' | '`' | '*' | '_' | '#' | '@' | '$' => true,
-        // Latin, Greek and Cyrillic letters, without the combining marks among them.
+        // Latin, Greek, and Cyrillic letters without combining marks.
         '\u{c0}'..='\u{24f}'
         | '\u{370}'..='\u{3ff}'
         | '\u{400}'..='\u{481}'
@@ -184,8 +179,8 @@ impl<'a> RunClipper<'a> {
     }
 }
 
-/// Puts the layouts of segments side by side, as the layout of the whole line. Each part is a
-/// segment's offset in the text and its layout.
+/// Combines segment layouts side by side into a single line layout. Each part pairs a byte
+/// offset with its segment layout.
 pub(super) fn join(
     parts: &[(usize, Arc<LineLayout>)],
     len: usize,
@@ -243,9 +238,9 @@ pub(super) fn join(
     layout
 }
 
-/// The shaped segments of recent lines, by their text, font size and font runs. It is kept apart
-/// from the frames' caches, which drop a line that no frame lays out, so that a paragraph that is
-/// left alone for a while and then changes still finds its segments.
+/// Shaped segments of recent lines keyed by text, font size, and font runs. Frame caches drop
+/// lines that fall out of use. Keeping segments separately lets a paragraph reuse them after a
+/// long pause between edits.
 #[derive(Default)]
 pub(super) struct SegmentCache {
     segments: FxHashMap<Arc<CacheKey>, CachedSegment>,
@@ -346,8 +341,8 @@ pub(super) mod tests {
     use super::*;
     use crate::{FontId, GlyphId, px};
 
-    /// Text of random words, a sentence at a time, with accented, Greek and Cyrillic letters
-    /// and punctuation among them.
+    /// Generates random words one sentence at a time. Includes accented, Greek, and Cyrillic
+    /// letters as well as punctuation.
     pub(crate) fn paragraph(len: usize, seed: u32) -> String {
         const ALPHABET: &[char] = &[
             'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'l', 'm', 'n', 'o', 'p', 'r', 's', 't',

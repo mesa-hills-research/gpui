@@ -16,48 +16,50 @@ use image::RgbaImage;
 
 use crate::{SANS_FAMILY, bundled_fonts};
 
-/// Frames drawn before each capture, so that state a frame's layout feeds back, such as a list
-/// scrolling to its selection, has settled.
+/// The number of frames to draw before each capture. This gives layout changes time to settle,
+/// for example when a list scrolls to its selection.
 const SETTLE_FRAMES: usize = 2;
 
-/// An image a [`ScreenshotApp`] rendered, and the adapter that drew it.
+/// An image rendered by [`ScreenshotApp`] and the adapter that drew it.
 #[derive(Clone, Debug)]
 pub struct Screenshot {
     pub image: RgbaImage,
-    /// The adapter, backend and driver that drew the image, for example
-    /// "llvmpipe (LLVM 20.1.2, 256 bits) on Vulkan, Mesa 25.2.8 (LLVM 20.1.2)".
+    /// The adapter, backend, and driver that drew the image. For example, "llvmpipe (LLVM
+    /// 20.1.2, 256 bits) on Vulkan, Mesa 25.2.8 (LLVM 20.1.2)".
     pub source: String,
 }
 
-/// A headless GPUI app whose windows render to the same pixels on every run.
+/// A headless GPUI app for repeatable, pixel-identical screenshots.
 ///
-/// It draws with a software (CPU) adapter such as Mesa's lavapipe even on a machine with a GPU,
-/// lays out text in the [bundled fonts](bundled_fonts) alone, shows animations in their final
-/// state (`App::set_reduce_motion`) and runs GPUI's test scheduler, whose clock only moves when a
-/// test advances it. Windows open active, at the size and scale factor a test asks for.
+/// The app uses a software (CPU) adapter like Mesa's lavapipe even on machines with a GPU. By
+/// default it uses only the [bundled fonts](bundled_fonts). It calls `App::set_reduce_motion` to
+/// hold one-shot animations at the end and repeating animations at the start. GPUI's test scheduler
+/// runs the app and advances its clock only when the test requests it.
 ///
-/// It dereferences to GPUI's [`HeadlessAppContext`], for updating entities and windows and
-/// dispatching events between captures.
+/// Windows open active at the size and scale factor requested by the test. The app dereferences
+/// to GPUI's [`HeadlessAppContext`] so tests can update entities and windows and dispatch
+/// events between captures.
 pub struct ScreenshotApp {
     cx: HeadlessAppContext,
     source: String,
 }
 
 impl ScreenshotApp {
-    /// An app with the bundled fonts and no assets.
+    /// Creates an app with the bundled fonts and no assets.
     pub fn new() -> Result<Self> {
         Self::with_assets(())
     }
 
-    /// An app with the bundled fonts that loads images, icons and other assets from `assets`.
+    /// Creates an app with the bundled fonts and loads images, icons, and other assets from
+    /// `assets`.
     pub fn with_assets(assets: impl AssetSource) -> Result<Self> {
         let renderer = WgpuHeadlessRenderer::new_software()
             .context("screenshot tests render with a software (CPU) adapter")?;
         let source = describe(&renderer.adapter_info());
         let text_system = Arc::new(CosmicTextSystem::new_without_system_fonts(SANS_FAMILY));
         text_system.add_fonts(bundled_fonts())?;
-        // The first window takes the renderer made above and each later one makes its own, all
-        // on the process's one software device.
+        // The first window uses the renderer created above. Later windows create their own
+        // renderers on the same process-wide software device.
         let first = RefCell::new(Some(renderer));
         let cx = HeadlessAppContext::with_platform(text_system, Arc::new(assets), move || {
             let renderer = match first.borrow_mut().take() {
@@ -71,21 +73,22 @@ impl ScreenshotApp {
         Ok(app)
     }
 
-    /// The adapter, backend and driver this app draws with.
+    /// Returns the adapter, backend, and driver used by this app.
     pub fn source(&self) -> &str {
         &self.source
     }
 
-    /// Adds fonts beyond the bundled ones, for example a CJK or emoji font a test needs.
+    /// Loads additional fonts for the test, for example a CJK or emoji font.
     pub fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.cx.update(|cx| cx.text_system().add_fonts(fonts))
     }
 
-    /// Opens a window of `size` logical pixels at `scale_factor`, with `build`'s view as its root.
+    /// Opens a window of `size` logical pixels at `scale_factor`. The view returned by `build`
+    /// becomes the root.
     ///
-    /// Like a device's surface, the window covers a whole number of device pixels: its size is
-    /// nudged to the nearest one that does. 108 logical pixels at scale 2.625 come to 283.5
-    /// device pixels, so the window gets 284 of them, 108.19 logical pixels.
+    /// The window dimensions round to the nearest whole device pixel to match a device's
+    /// surface. At scale 2.625, 108 logical pixels span 283.5 device pixels. The window rounds
+    /// up to 284 device pixels (108.19 logical pixels).
     pub fn open_window<V: Render + 'static>(
         &mut self,
         size: Size<Pixels>,
@@ -98,9 +101,8 @@ impl ScreenshotApp {
         Ok(window)
     }
 
-    /// Opens a window through `open`, which gets the window options to pass on, for views a
-    /// library wraps in its own root, such as `gpui_kit::open_window`. Sizes work as in
-    /// [`Self::open_window`].
+    /// Passes window options to `open` so a library can wrap the view in its own root. For
+    /// example, use `gpui_kit::open_window`. Sizing works as in [`Self::open_window`].
     pub fn open_window_with<W: Into<AnyWindowHandle>>(
         &mut self,
         size: Size<Pixels>,
@@ -136,8 +138,8 @@ impl ScreenshotApp {
         Ok(())
     }
 
-    /// Draws a fresh frame of `window` and reads it back. The image is the window's size times
-    /// its scale factor, in device pixels.
+    /// Draws a fresh frame of `window` and reads it back. Multiply the window size by its scale
+    /// factor to get the image size in device pixels.
     pub fn capture(&mut self, window: impl Into<AnyWindowHandle>) -> Result<Screenshot> {
         let window = window.into();
         for _ in 0..SETTLE_FRAMES {
@@ -155,7 +157,7 @@ impl ScreenshotApp {
         })
     }
 
-    /// Opens a window with `build`'s view, captures it and closes it.
+    /// Opens a window with the view returned by `build`, captures it, and closes it.
     pub fn render_view<V: Render + 'static>(
         &mut self,
         size: Size<Pixels>,
@@ -170,7 +172,7 @@ impl ScreenshotApp {
         screenshot
     }
 
-    /// Renders the element `render` returns as the whole content of a window.
+    /// Renders the element returned by `render` as the entire contents of a window.
     pub fn render_element<E: IntoElement>(
         &mut self,
         size: Size<Pixels>,
@@ -209,9 +211,9 @@ impl Render for ElementView {
     }
 }
 
-/// `size`, nudged so that at `scale_factor` it covers a whole number of device pixels, as GPUI
-/// rounds it when it sizes the render target. Otherwise the last row and column would be only
-/// partly covered and blend with the target's black clear color.
+/// Rounds `size` to whole device pixels at `scale_factor` to match the render target size GPUI
+/// uses. Otherwise the last row and column could have only partial coverage and blend with the
+/// target's black clear color.
 fn whole_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Result<Size<Pixels>> {
     anyhow::ensure!(
         scale_factor.is_finite() && scale_factor > 0.,

@@ -1,17 +1,15 @@
 // Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
-//! A list laid out by the moves queued for its next frame ([`ListState::with_queued_moves`]).
+//! Lists with queued moves ([`ListState::with_queued_moves`]) let the app decide whether to
+//! follow the end. For example, a chat app can remember that a reader scrolled up to read
+//! earlier messages while the list handles line positions.
 //!
-//! The list applies the frame's moves in its layout, over the rows it measures there, in whole
-//! device pixels, and reports what each did (how far the lines moved, and whether the end
-//! shows).
-//! The app decides from that report whether the frame follows the end, so the app owns the
-//! reader's choice to follow and the list owns where the lines are. A chat transcript is the
-//! list this is for.
+//! During layout the list applies moves to the rows it measures for the frame. Each move uses
+//! whole device pixels. The list reports how far each move shifted the lines and whether the
+//! end is visible. The app uses that report to decide whether to follow the end in this frame.
 //!
-//! Heights the list has only estimated place the scrollbar's thumb and nothing on the screen.
-//! The lines never move down by themselves. When the end gets shorter, blank space opens below
-//! it and stays until what comes fills it, and a scroll down stops where the end meets the
-//! bottom edge.
+//! Estimated heights affect only the scrollbar thumb. Lines never move down on their own. When
+//! the content gets shorter, the gap below it stays until new content fills it. Scrolling down
+//! stops when the end reaches the bottom edge.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -28,52 +26,53 @@ use crate::{
     TouchPhase, Window, px, size,
 };
 
-/// How long a gesture lasts after its last event, where the platform says nothing of its end.
+/// The timeout after the last event if the platform doesn't signal the end of a gesture.
 const GESTURE_GAP: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// A move of a list laid out by queued moves, applied in its next layout.
+/// A move to apply during the next layout of a list with queued moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ListMove {
-    /// The reader's scroll by `delta`, down the list when positive (the lines move up), from a
-    /// wheel, a touchpad, a finger or a key. Its part below a device pixel waits for the next
-    /// delta of its gesture.
+    /// A scroll by `delta` from a wheel, touchpad, finger, or key. A positive delta scrolls down
+    /// the list and moves the lines up. The list carries fractional device pixels over to the
+    /// next delta in the same gesture.
     Scroll {
-        /// How far, down the list when positive.
+        /// The scroll distance. Positive values scroll down the list.
         delta: Pixels,
-        /// The gesture it is part of.
+        /// The gesture that includes this scroll.
         gesture: ScrollGesture,
     },
-    /// The scrollbar's thumb dragged to the place `to`, or to the end of its track (`None`).
+    /// A drag of the scrollbar thumb to `to` or to the end of the track (`None`).
     Thumb {
-        /// Where the thumb puts the list, by the estimated heights.
+        /// The list position calculated from estimated row heights.
         to: Option<ListOffset>,
     },
-    /// The end on the view's bottom edge, the blank below it closed, or the start on the top
-    /// edge where the items don't fill the view.
+    /// Aligns the end with the bottom edge and closes any gap below it. If the items don't fill
+    /// the view, aligns the start with the top edge instead.
     ToEnd,
-    /// The start on the top edge.
+    /// Aligns the start with the top edge.
     ToStart,
-    /// The row `item_ix` on the top edge, `offset_in_item` into it.
+    /// Aligns the top edge with `offset_in_item` inside row `item_ix`.
     To(ListOffset),
-    /// The row into view, by as little as it takes. A row taller than the view shows its top.
+    /// Scrolls just enough to reveal the row. If it's taller than the view, shows its top.
     Reveal(usize),
-    /// The end on the view's bottom edge where blank shows below it and rows are hidden above,
-    /// as after the rows were made again for another view.
+    /// Aligns the end with the bottom edge if a gap appears below the end and rows are hidden
+    /// above the view. This can happen after rebuilding the rows for another view.
     CloseBlank,
-    /// The row's top `by` below where the last frame drew it, and every row above with it. A
-    /// row the reader opened or closed keeps its line still this way.
+    /// Moves the row's top by `by` from its position in the last frame. Rows above move with
+    /// it. Use this to keep a line in place when the reader expands or collapses a row.
     KeepTop {
         /// The row.
         ix: usize,
-        /// How far the row's top goes down from where it was drawn, up when negative.
+        /// The change in the row's top position. Positive values move it down and negative
+        /// values move it up.
         by: Pixels,
     },
 }
 
 impl ListMove {
-    /// The move a wheel or touchpad event asks for, at `at` by the app's clock. A line of a
-    /// wheel is `line_height` long.
+    /// Converts a wheel or touchpad event at time `at` on the app's clock to a move. One wheel
+    /// line corresponds to `line_height`.
     pub fn scroll_wheel(event: &ScrollWheelEvent, line_height: Pixels, at: Instant) -> Self {
         let delta = match event.delta {
             ScrollDelta::Pixels(delta) => delta.y,
@@ -85,7 +84,7 @@ impl ListMove {
         }
     }
 
-    /// Whether the move places the view, which ends a coast going.
+    /// Returns whether the move sets the view's position and ends any current coast.
     fn places(&self) -> bool {
         matches!(
             self,
@@ -98,27 +97,28 @@ impl ListMove {
     }
 }
 
-/// The most rows a move's distance adds up one by one. Beyond it the list's sum of measured
-/// and estimated heights counts them, so a jump measures no row on its way.
+/// The maximum number of rows to sum individually when computing the distance of a move. Longer
+/// jumps use the list's sum of measured and estimated heights without measuring intermediate
+/// rows.
 const COUNTED_ONE_BY_ONE: usize = 256;
 
-/// What a scroll is part of.
+/// The gesture associated with a scroll event.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ScrollGesture {
-    /// The gesture starts with it (fingers came down).
+    /// Whether the event starts the gesture (fingers down).
     pub starts: bool,
-    /// The gesture ends with it (fingers lifted, or a coast stopped).
+    /// Whether the event ends the gesture (fingers lifted or coasting ended).
     pub ends: bool,
-    /// It is a coast, the motion after the fingers lifted, which the reader no longer drives.
+    /// Whether motion continues under inertia after the reader lifts their fingers.
     pub coasting: bool,
-    /// When it came, by the app's clock. A gesture whose platform says nothing of its end ends
-    /// when no event has come for a tenth of a second.
+    /// The event time on the app's clock. If the platform doesn't signal the end of a gesture,
+    /// a tenth of a second without an event ends it.
     pub at: Option<Instant>,
 }
 
 impl ScrollGesture {
-    /// The gesture of a wheel or touchpad event that came at `at`.
+    /// Returns the gesture for a wheel or touchpad event received at `at`.
     pub fn of(event: &ScrollWheelEvent, at: Instant) -> Self {
         Self {
             starts: event.touch_phase == TouchPhase::Started,
@@ -128,7 +128,7 @@ impl ScrollGesture {
         }
     }
 
-    /// A gesture of one step, as a key gives.
+    /// Creates a single-step gesture for input like a key press.
     pub fn step() -> Self {
         Self {
             starts: true,
@@ -139,67 +139,70 @@ impl ScrollGesture {
     }
 }
 
-/// What one move did.
+/// The result of applying one move.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct MoveEffect {
     /// The move.
     pub what: ListMove,
-    /// How far it moved the lines, in device pixels, down when positive.
+    /// The distance the lines moved in device pixels. Positive values indicate downward
+    /// movement.
     pub moved: i32,
-    /// Whether the end shows after it.
+    /// Whether the end is visible after the move.
     pub end_shows: bool,
 }
 
-/// What the app decides from, in a frame of a list laid out by queued moves.
+/// The information the app uses to decide whether to follow the end in this frame.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct ListFrame<'a> {
-    /// The frame's moves, in the order they came, with what each did.
+    /// The frame's moves and their effects in the order they arrived.
     pub moves: &'a [MoveEffect],
-    /// Whether the end showed in the last frame, as it was drawn.
+    /// Whether the end was visible in the last frame as drawn.
     pub end_showed: bool,
-    /// Whether the end shows after the moves, by the heights measured in this frame, so with
-    /// the output that came since the last frame.
+    /// Whether the end is visible after applying the moves. This uses the heights measured in
+    /// the current frame and includes output received since the last frame.
     pub end_shows: bool,
-    /// Whether the list has another width than in the last frame, and its rows wrap again.
+    /// Whether the list width changed since the last frame and the rows need to wrap again.
     pub width_changed: bool,
 }
 
-/// What a frame does with the end, as the app decides it.
+/// The app's choice of how to handle the end of the list in this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Follow {
-    /// The lines stay where the moves put them, and what comes goes below them.
+    /// Leaves the lines where the moves put them and appends new content below them.
     #[default]
     No,
-    /// The lines stay, and what comes at the end takes the blank below it first, then moves
-    /// the lines up so the end stays on the bottom edge. A view that gets shorter takes the
-    /// blank first and then moves the lines up, and one that gets taller moves them back down
-    /// by as much.
+    /// Keeps lines in place until new content fills the gap below the end. Further content
+    /// pushes the lines up to keep the end at the bottom edge. Shrinking the view also uses the
+    /// gap first and then shifts lines up. When the view grows back, the lines move back down
+    /// by the same amount.
     Yes,
-    /// As [`Follow::Yes`], from a reader who wasn't following, so what earlier shorter views
-    /// took isn't given back.
+    /// Resumes following as in [`Follow::Yes`]. Since the reader wasn't following before,
+    /// growing the view doesn't undo shifts from earlier reductions in height.
     Again,
-    /// The end on the bottom edge, the blank below it closed, as after another width. What a
-    /// view that gets shorter here takes, a taller one gives back, as with [`Follow::Yes`].
+    /// Aligns the end with the bottom edge to close a gap, for example after a width change. If
+    /// the view shrinks in this frame, growing it back reverses the shift as in
+    /// [`Follow::Yes`].
     ToEnd,
 }
 
-/// What the last layout of a list laid out by queued moves did.
+/// The results of the last layout of a list with queued moves.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ListReport {
-    /// Its moves, in order, with what each did.
+    /// The moves and their effects in order.
     pub moves: Vec<MoveEffect>,
-    /// What the app decided.
+    /// The app's decision for this frame.
     pub follow: Follow,
-    /// Whether the end shows, with no device pixel row of it or of the padding below it below
-    /// the view's bottom edge.
+    /// Whether the end is visible. No device pixel row of the content or its bottom padding may
+    /// fall below the view's bottom edge.
     pub end_shows: bool,
-    /// How far the end, with the padding below it, is below the view's bottom edge, in logical
-    /// pixels, by the rows measured where they were and estimated elsewhere. It is below zero
-    /// where the end shows with blank below it, by the blank's height.
+    /// The distance in logical pixels from the bottom edge of the view to the end of the
+    /// content including bottom padding. The list uses measured row heights where available and
+    /// estimates elsewhere. A gap below the end gives a negative distance equal in magnitude to
+    /// the gap's height.
     pub below: Pixels,
 }
 
@@ -208,27 +211,27 @@ pub struct ListReport {
 pub(super) struct Moves {
     pub(super) queue: Vec<ListMove>,
     pub(super) report: ListReport,
-    /// The part of the gesture's deltas below a device pixel, its direction and when its last
-    /// delta came.
+    /// The fractional device pixel left over from the gesture, the direction of travel, and the
+    /// time of the last delta.
     carry: f64,
     carry_down: bool,
     last_scroll: Option<Instant>,
-    /// A move placed the view since the coast going started.
+    /// Whether a move set the view's position after coasting began.
     coast_ended: bool,
-    /// How far shorter views moved the lines up while following, in device pixels, which a
-    /// taller view gives back.
+    /// The distance in device pixels that shrinking the view shifted the lines up while
+    /// following. The lines move back down by this amount when the view grows back.
     give_back: f64,
-    /// The rows the last layout drew, each with its top below the view's top.
+    /// Rows drawn in the last layout and their top positions relative to the view's top.
     drawn: Vec<(usize, Pixels)>,
-    /// Rows to measure in the next layout, wherever they are.
+    /// Rows to measure in the next layout even if they're off screen.
     measure: Vec<Range<usize>>,
     /// The view's height in the last layout.
     height: Option<Pixels>,
 }
 
 impl Moves {
-    /// The rows the last layout drew, after `old_range` was replaced by `count` rows. The
-    /// first row that replaced them starts where the first of them did.
+    /// Updates the record of drawn rows after replacing `old_range` with `count` rows. The
+    /// first replacement starts at the top of the first replaced row.
     pub(super) fn splice(&mut self, old_range: &Range<usize>, count: usize) {
         self.drawn.retain_mut(|(ix, _)| {
             if old_range.contains(ix) {
@@ -244,27 +247,28 @@ impl Moves {
 }
 
 impl ListState {
-    /// Lays the list out by the moves queued for its next frame ([`Self::queue_move`]), in
-    /// whole device pixels, and reports what they did ([`Self::report`]). The app decides from
-    /// that whether a frame follows the end ([`super::List::follow_end`]), and the list's own
-    /// follow mode has no effect.
+    /// Enables queued moves. The next layout applies moves from [`Self::queue_move`] in whole
+    /// device pixels and records their effects in [`Self::report`]. The app decides whether to
+    /// follow the end based on those effects through [`super::List::follow_end`]. The list's
+    /// own follow mode has no effect.
     ///
-    /// The lines never move down by themselves. When the end gets shorter, blank space opens
-    /// below it and stays until what comes fills it, and a scroll down stops where the end meets
-    /// the bottom edge. Heights the list has only estimated place the scrollbar's thumb and
-    /// nothing on the screen. A remeasured row and another width keep the place inside the top
-    /// row by its share of the row's height.
+    /// Lines never move down on their own. When the content gets shorter, the gap below it
+    /// stays until new content fills it. Scrolling down stops when the end reaches the bottom
+    /// edge.
+    ///
+    /// Estimated heights affect only the scrollbar thumb. After remeasurement or a width
+    /// change, the list preserves the offset within the top row as a fraction of its height.
     pub fn with_queued_moves(self) -> Self {
         self.0.borrow_mut().moves = Some(Moves::default());
         self
     }
 
-    /// Whether the list is laid out by queued moves.
+    /// Returns whether the list uses queued moves.
     pub fn has_queued_moves(&self) -> bool {
         self.0.borrow().moves.is_some()
     }
 
-    /// Whether moves wait for the next layout.
+    /// Returns whether any moves are waiting for the next layout.
     pub fn moves_waiting(&self) -> bool {
         self.0
             .borrow()
@@ -273,8 +277,8 @@ impl ListState {
             .is_some_and(|moves| !moves.queue.is_empty())
     }
 
-    /// Queues `what` for the next layout, after the moves queued before it. A list not laid out
-    /// by queued moves does what the move asks at once, as its other methods do.
+    /// Appends `what` to the queue for the next layout. Without queued moves the list applies
+    /// supported moves immediately and ignores `CloseBlank` and `KeepTop`.
     pub fn queue_move(&self, what: ListMove) {
         let mut state = self.0.borrow_mut();
         if let Some(moves) = state.moves.as_mut() {
@@ -293,7 +297,7 @@ impl ListState {
         }
     }
 
-    /// What the last layout's moves did, for a list laid out by queued moves.
+    /// Returns the effects of queued moves in the last layout.
     pub fn report(&self) -> ListReport {
         let state = self.0.borrow();
         state
@@ -303,8 +307,8 @@ impl ListState {
             .unwrap_or_default()
     }
 
-    /// Measures the rows in `range` in the next layout, wherever they are, as an app does that
-    /// counts the height of rows the reader hasn't seen ([`Self::item_height`]).
+    /// Requests measurement of every row in `range` during the next layout, including offscreen
+    /// rows. Use [`Self::item_height`] to read the heights of rows the reader hasn't seen.
     pub fn measure_items(&self, range: Range<usize>) {
         if let Some(moves) = self.0.borrow_mut().moves.as_mut()
             && !range.is_empty()
@@ -313,8 +317,8 @@ impl ListState {
         }
     }
 
-    /// The height row `ix` had where it was last measured, if it was measured since it last
-    /// changed.
+    /// Returns the last measured height of row `ix` if it has been measured since its last
+    /// change.
     pub fn item_height(&self, ix: usize) -> Option<Pixels> {
         let state = self.0.borrow();
         let mut cursor = state.items.cursor::<Count>(());
@@ -326,20 +330,20 @@ impl ListState {
     }
 }
 
-/// The rows of one layout, measured as it goes.
+/// Rows measured on demand during one layout pass.
 struct Rows<'a> {
     items: &'a SumTree<ListItem>,
     count: usize,
     /// The sizes measured in this layout.
     sizes: BTreeMap<usize, Size<Pixels>>,
-    /// The elements made to measure them, which the rows drawn take.
+    /// Elements created for measurement and reused for drawing.
     elements: HashMap<usize, AnyElement>,
     space: Size<AvailableSpace>,
     scale: f64,
 }
 
 impl Rows<'_> {
-    /// Row `ix`'s height in device pixels, measured if it hasn't been.
+    /// Returns the height of row `ix` in device pixels. Measures the row if necessary.
     fn height(
         &mut self,
         ix: usize,
@@ -387,8 +391,8 @@ impl Rows<'_> {
         size
     }
 
-    /// Row `ix`'s height in device pixels as measured, in this layout or an earlier one, or as
-    /// estimated where it wasn't, without measuring it.
+    /// Returns the height of row `ix` in device pixels without measuring it. Uses a measurement
+    /// from this or a previous layout when available and an estimate otherwise.
     fn counted(&self, ix: usize) -> f64 {
         if let Some(size) = self.sizes.get(&ix) {
             return self.device(size.height);
@@ -401,7 +405,7 @@ impl Rows<'_> {
             .map_or(0., |size| self.device(size.height))
     }
 
-    /// The height a row is counted at where it hasn't been measured, as the scrollbar counts it.
+    /// Returns the height the scrollbar uses for an unmeasured row.
     fn estimate(&self, range: Range<usize>) -> f64 {
         let mut cursor = self.items.cursor::<super::ListItemSummary>(());
         cursor.seek(&Count(range.start), Bias::Right);
@@ -424,8 +428,8 @@ impl Rows<'_> {
     }
 }
 
-/// A place in the list in device pixels, as a row and how far into it the view's top edge is,
-/// past the padding above the rows.
+/// A list position specified by a row and the offset of the view's top edge into that row. The
+/// offset uses device pixels and excludes the padding above the rows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Place {
     ix: usize,
@@ -433,8 +437,8 @@ struct Place {
 }
 
 impl StateInner {
-    /// Lays the list out by its queued moves, over the rows measured here, and reports what
-    /// they did. `decide` is the app's choice of what the frame does with the end.
+    /// Applies queued moves to the rows measured during layout and reports the effects. The app
+    /// chooses how to handle the end through `decide`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn layout_by_moves(
         &mut self,
@@ -461,20 +465,20 @@ impl StateInner {
             space: size(AvailableSpace::Definite(width), AvailableSpace::MinContent),
             scale,
         };
-        // The rows' room, the view less the padding above and below them.
+        // Subtract the top and bottom padding to get the space available for rows.
         let (top_pad, bottom_pad) = (device(padding.top), device(padding.bottom));
         let view = device(height);
         let room = (view - top_pad - bottom_pad).max(0.);
 
-        // The rows on the screen count at the heights the frame draws them at, though no
-        // remeasure was asked for.
+        // Use the heights at which this frame draws the visible rows even if nobody requested
+        // remeasurement.
         for &(ix, _) in &moves.drawn {
             if ix < count {
                 rows.render(ix, render, window, cx);
             }
         }
 
-        // Where the view is, with a remeasured top row kept by its place in it.
+        // Keep the offset within the top row when remeasuring it.
         let anchor = self.logical_scroll_top();
         let mut place = Place {
             ix: anchor.item_ix.min(count),
@@ -500,7 +504,7 @@ impl StateInner {
         let end_showed = moves.report.end_shows;
         let start = place;
 
-        // The frame's moves, in order, each kept with the whole device pixels it scrolls.
+        // Apply moves in order and record the whole device pixels scrolled by each.
         let queue = std::mem::take(&mut moves.queue);
         let mut effects = Vec::with_capacity(queue.len());
         let mut applied = Vec::with_capacity(queue.len());
@@ -508,7 +512,7 @@ impl StateInner {
             if what.places() {
                 moves.coast_ended = true;
             }
-            // (A coast moves nothing once the view was placed since it began.)
+            // Ignore the rest of a coast after a move sets the view's position.
             let mut whole = 0.;
             if let ListMove::Scroll { delta, gesture } = what
                 && !(gesture.coasting && moves.coast_ended)
@@ -554,7 +558,7 @@ impl StateInner {
             cx,
         );
 
-        // What the frame does with the end, and with a view of another height.
+        // Apply the app's choice for the end and account for changes in view height.
         let grew = moves.height.map_or(0., |old| view - device(old));
         if follow == Follow::Again {
             moves.give_back = 0.;
@@ -571,9 +575,9 @@ impl StateInner {
             }
         }
         place = finish(follow, &mut rows, place, room, render, window, cx);
-        // A shorter view leaves the lines further down the list than the same frame would leave a
-        // view of the last height, and a taller view gives that back. So a blank the frame keeps
-        // comes back, and one it closed stays closed.
+        // Compare this frame with the same moves at the previous height. When the view grows
+        // back, undo only the extra shift caused by shrinking it. This restores any gap the
+        // frame kept without reopening one it closed.
         let last_room = moves
             .height
             .map(|old| (device(old) - top_pad - bottom_pad).max(0.))
@@ -654,8 +658,8 @@ impl StateInner {
         }
     }
 
-    /// Lays the list out by its queued moves and places its rows in `bounds`. Requests of the
-    /// rows to scroll themselves into view are dropped, since every move comes as a queued move.
+    /// Applies queued moves and places rows in `bounds`. Ignores requests from rows to scroll
+    /// themselves into view because all moves must go through the queue.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepaint_by_moves(
         &mut self,
@@ -726,10 +730,10 @@ impl StateInner {
 }
 
 impl Moves {
-    /// The whole device pixels a scroll by `delta` moves, with the carry of its gesture added and
-    /// the part below a device pixel kept for the gesture's next delta.
+    /// Adds the gesture's fractional remainder to `delta` and returns the whole device pixels
+    /// to scroll. Saves the new remainder for the next delta in the gesture.
     fn carry_scroll(&mut self, delta: Pixels, gesture: ScrollGesture, scale: f64) -> f64 {
-        // (A logical delta of a whole number of device pixels can land a hair below it.)
+        // Rounding error can put a logical delta just below a whole number of device pixels.
         let asked = (delta.0 as f64 * scale * 1024.).round() / 1024.;
         let gap = match (gesture.at, self.last_scroll) {
             (Some(at), Some(last)) => at.saturating_duration_since(last) > GESTURE_GAP,
@@ -753,8 +757,8 @@ impl Moves {
     }
 }
 
-/// Where `what` puts the view from `place`, with `room` for the rows. A scroll moves `whole`
-/// device pixels, and `drawn` holds the rows the last layout drew.
+/// Applies `what` from `place` with `room` available for rows. A scroll moves `whole` device
+/// pixels. The rows drawn in the previous layout are in `drawn`.
 #[allow(clippy::too_many_arguments)]
 fn apply(
     what: ListMove,
@@ -786,8 +790,8 @@ fn apply(
                 ix: to.item_ix.min(count),
                 offset: rows.device(to.offset_in_item).max(0.),
             };
-            // (A place past the end, as rows estimated taller than they draw give, stops where
-            // the end meets the bottom edge, unless the view was there.)
+            // Overestimated heights can put the target past the end. Stop when the end reaches
+            // the bottom edge unless the view already showed a gap.
             if !blank_before
                 && end_below(rows, place, room, 0., render, window, cx)
                     .is_some_and(|below| below < 0.)
@@ -830,7 +834,7 @@ fn apply(
             let Some(&(_, drawn)) = drawn.iter().find(|(drawn, _)| *drawn == ix) else {
                 return place;
             };
-            // The row's top below the rows' top edge, where it goes.
+            // The target position of the row's top relative to the top of the row area.
             let target = rows.device(drawn) + rows.device(by) - top_pad;
             let row = Place { ix, offset: 0. };
             if target >= 0. {
@@ -842,8 +846,8 @@ fn apply(
     }
 }
 
-/// Where the frame leaves the view from `place`, with `room` for the rows, by what the app
-/// decided it does with the end.
+/// Returns the final position after applying the app's follow decision at `place` with `room`
+/// available for rows.
 fn finish(
     follow: Follow,
     rows: &mut Rows,
@@ -855,8 +859,8 @@ fn finish(
 ) -> Place {
     match follow {
         Follow::Yes | Follow::Again => {
-            // What came takes the blank and then moves the lines up, and a blank that would
-            // fill the whole view brings the end down.
+            // New content fills the gap before pushing lines up. If the gap would fill the
+            // whole view, bring the end back down.
             let below = end_below(rows, place, room, room, render, window, cx);
             if below.is_none_or(|below| below > 0. || (-below >= room && room > 0.)) {
                 return end_place(rows, room, render, window, cx);
@@ -868,7 +872,7 @@ fn finish(
     }
 }
 
-/// The place `by` device pixels further down the list from `place`.
+/// Returns the position `by` device pixels down the list from `place`.
 fn forward(
     rows: &mut Rows,
     mut place: Place,
@@ -900,7 +904,7 @@ fn forward(
     }
 }
 
-/// The place `by` device pixels further up the list from `place`, the start at most.
+/// Returns the position `by` device pixels up the list from `place`, stopping at the start.
 fn back(
     rows: &mut Rows,
     place: Place,
@@ -921,7 +925,8 @@ fn back(
     Place { ix, offset }
 }
 
-/// How far the lines moved from `from` to `to`, in device pixels, down when positive.
+/// Returns the distance the lines moved from `from` to `to` in device pixels. Positive values
+/// indicate downward movement.
 fn position(rows: &Rows, from: Place, to: Place) -> f64 {
     if from == to {
         return 0.;
@@ -942,9 +947,9 @@ fn position(rows: &Rows, from: Place, to: Place) -> f64 {
     sign * distance
 }
 
-/// How far the end, with the padding below it, is below the view's bottom edge with the view
-/// at `place`, in device pixels, below zero where blank shows under it. `None` where it is
-/// more than `beyond` below the edge, which isn't measured.
+/// Returns the distance in device pixels from the view's bottom edge at `place` to the end
+/// including bottom padding. A gap gives a negative value. Stops measuring and returns `None`
+/// if the end is more than `beyond` below the edge.
 fn end_below(
     rows: &mut Rows,
     place: Place,
@@ -966,8 +971,9 @@ fn end_below(
     Some(bottom - room)
 }
 
-/// The row `ix`'s top below the rows' top edge with the view at `place`, if it is within a
-/// view's height of it.
+/// Returns the top of row `ix` relative to the top of the row area at `place`. Stops
+/// searching in either direction once the distance exceeds twice the height available for
+/// rows.
 fn top_of(
     rows: &mut Rows,
     place: Place,
@@ -997,8 +1003,8 @@ fn top_of(
     Some(top)
 }
 
-/// The place with the end on the bottom edge, or the start on the top edge where the rows don't
-/// fill the view.
+/// Returns the position that aligns the end with the bottom edge. If the rows don't fill the
+/// view, aligns the start with the top edge instead.
 fn end_place(
     rows: &mut Rows,
     room: f64,
@@ -1013,8 +1019,8 @@ fn end_place(
     back(rows, end, room, render, window, cx)
 }
 
-/// The rows the view shows from `place`, each with its top below the view's top, their
-/// elements laid out, and the widest.
+/// Lays out rows from `place` and returns their elements, their top positions relative to the
+/// view, and the maximum width.
 #[allow(clippy::too_many_arguments)]
 fn draw(
     rows: &mut Rows,

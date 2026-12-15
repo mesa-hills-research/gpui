@@ -1,19 +1,21 @@
-//! Where a candidate gives the list what it needs from the rows.
+//! Supplies row data to the list.
 //!
-//! This branch's list takes height estimates on its element
-//! (`List::estimate_item_heights`). [`element`] gives it the estimates an
-//! app such as a chat transcript can make without laying a row out: rows of
-//! fixed layout exactly, and wrapped text as its lines times their height,
-//! the lines guessed from the text's characters and the font's average
-//! character width, measured once from a sample sentence.
+//! [`element`] calls `List::estimate_item_heights` with estimates a chat
+//! app could make without laying out a row. Fixed layouts give exact
+//! heights. For wrapped text, multiply the estimated line count by the
+//! line height. The line count depends on the character count and the
+//! font's average character width measured once from a sample sentence.
 //!
-//! `ESTIMATE` in the environment picks other estimates. `model` is the same
-//! rules with each font's average character width calibrated once, as the
-//! width that best explains the real heights of the rows of that font at
-//! the first width (an app would take the rows it has drawn). For bounds,
-//! `exact` gives every row's real height (as a cache of heights kept from
-//! an earlier session would), and `exact-25` the real height off by up to
-//! 25% either way. `none` gives no estimates at all.
+//! Set `ESTIMATE` to try another method:
+//!
+//! - `model` uses the same rules but calibrates each font's average
+//! character width once. It chooses the value that best predicts actual
+//! row heights at the first list width. An app would use rows it has
+//! already drawn.
+//! - `exact` uses actual heights to establish a bound, as if the app had
+//! cached them in an earlier session.
+//! - `exact-25` varies actual heights by up to 25% in either direction.
+//! - `none` supplies no estimates.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -22,44 +24,44 @@ use gpui_screenshot::SANS_FAMILY;
 
 use crate::transcript::{COLUMN, Kind, Rng, Row, SHOWN_LINES, SIDE_PADDING};
 
-/// What a list's user knows about its rows.
+/// Row data available to the list's caller.
 #[allow(dead_code, reason = "for candidates that need them")]
 pub struct Facts<'a> {
     pub rows: &'a [Row],
-    /// The list's width, which rows wrap to.
+    /// The width at which rows wrap.
     pub width: Pixels,
-    /// Each row's height at this width, as drawn. An app doesn't know these
-    /// before it draws its rows, so use them only for bounds and for hints
-    /// with an error, through [`Facts::hint`].
+    /// The drawn height of each row at this width. An app doesn't know
+    /// these heights before drawing. Use them only for bounds and for
+    /// estimates with a known error via [`Facts::hint`].
     pub exact: &'a [f32],
 }
 
 #[allow(dead_code, reason = "for candidates that need it")]
 impl Facts<'_> {
-    /// Row `ix`'s exact height, off by up to `error` (0.25 for 25%) either
-    /// way, the same for every run.
+    /// Returns the actual height of row `ix` adjusted by up to `error` in
+    /// either direction (0.25 for 25%). Each run gives the same result.
     pub fn hint(&self, ix: usize, error: f32) -> f32 {
         self.exact[ix] * (1. + off(ix, error))
     }
 }
 
-/// How far row `ix`'s hint is off, as a share, the same at every width.
+/// Returns the fractional error for row `ix`. It stays the same at every
+/// width.
 fn off(ix: usize, error: f32) -> f32 {
     let mut rng = Rng::new(ix as u64 ^ 0x5EED);
     (rng.unit() * 2. - 1.) * error
 }
 
 thread_local! {
-    /// The rows' real heights at each width the list has had, for the
-    /// bounds.
+    /// Actual row heights at each list width for computing bounds.
     static EXACT: RefCell<HashMap<u32, Rc<Vec<f32>>>> = RefCell::default();
-    /// Which estimates the list gets, from `ESTIMATE` unless set otherwise.
+    /// The estimation mode. Defaults to `ESTIMATE`.
     static MODE: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The average character widths calibrated for `model`.
     static CALIBRATED: RefCell<Option<CharWidths>> = const { RefCell::new(None) };
 }
 
-/// Which estimates the list gets.
+/// Returns the current estimation mode.
 pub fn mode() -> String {
     MODE.with(|mode| {
         mode.borrow_mut()
@@ -68,13 +70,13 @@ pub fn mode() -> String {
     })
 }
 
-/// Picks the estimates the list gets, in place of `ESTIMATE`.
+/// Overrides the estimation mode set by `ESTIMATE`.
 pub fn set_mode(estimates: &str) {
     MODE.with(|mode| *mode.borrow_mut() = Some(estimates.to_string()));
 }
 
-/// Called after the list's state is made, and again after the list's width
-/// changes, with what the app knows about its rows then.
+/// Stores row data after creating the list state and after each width
+/// change. The caller supplies the data available at that point.
 pub fn adopt(_state: &ListState, facts: &Facts) {
     if mode() == "model" && CALIBRATED.with(|widths| widths.borrow().is_none()) {
         let widths = calibrate(facts);
@@ -88,8 +90,8 @@ pub fn adopt(_state: &ListState, facts: &Facts) {
     });
 }
 
-/// Called with the list element in every frame, for a candidate whose API
-/// is on the element rather than on its state.
+/// Configures the list element each frame for APIs on the element rather
+/// than on its state.
 pub fn element(list: List, rows: &Rc<Vec<Row>>) -> List {
     let rows = rows.clone();
     let mode = mode();
@@ -122,7 +124,7 @@ pub fn element(list: List, rows: &Rc<Vec<Row>>) -> List {
     }
 }
 
-/// The average character width of the fonts the rows wrap text in.
+/// Average character widths for the fonts used to wrap text.
 #[derive(Clone, Copy, Debug)]
 struct CharWidths {
     prose: f32,
@@ -144,7 +146,7 @@ fn widths() -> CharWidths {
     })
 }
 
-/// Measures the fonts' average character width once, from a sample
+/// Measures each font's average character width once using a sample
 /// sentence.
 fn char_widths(window: &mut Window, _cx: &mut App) -> CharWidths {
     if let Some(widths) = WIDTHS.with(|widths| *widths.borrow()) {
@@ -182,9 +184,9 @@ fn char_widths(window: &mut Window, _cx: &mut App) -> CharWidths {
     widths
 }
 
-/// For each font, the average character width between 70% and 130% of a
-/// guess that best explains the real heights of the rows in that font at
-/// the first width.
+/// Fits each font's average character width to the measured row heights
+/// at the initial list width. Searches between 70% and 130% of the
+/// initial guess.
 fn calibrate(facts: &Facts) -> CharWidths {
     let fit = |guess: f32, kinds: &[Kind], set: fn(&mut CharWidths, f32)| {
         let mut best = (f32::MAX, guess);
@@ -218,8 +220,8 @@ fn calibrate(facts: &Facts) -> CharWidths {
     }
 }
 
-/// Row `row`'s height at `width`, from its kind, its text's length and its
-/// lines, and the layout its kind has.
+/// Estimates the height of `row` at `width` from the text length, line
+/// count, and layout for that kind of row.
 fn estimate(row: &Row, width: f32, widths: &CharWidths) -> f32 {
     let column = width.min(COLUMN) - 2. * SIDE_PADDING;
     let lines = |chars: usize, char_width: f32, text_width: f32| {

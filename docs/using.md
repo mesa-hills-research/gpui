@@ -1,31 +1,34 @@
 # Using the fork
 
-The crates are on crates.io under `mhr-` names. Each keeps its library name, so a dependency
-named after the library imports as usual:
+The packages on crates.io use the `mhr-` prefix. Use each library's original name as the
+dependency name to keep your imports unchanged:
 
 ```toml
 [dependencies]
 gpui = { package = "mhr-gpui", version = "0.2" }
 gpui_platform = { package = "mhr-gpui-platform", version = "0.2", features = ["font-kit", "wayland", "x11"] }
-# For HTTP, through `App::set_http_client`
+# For HTTP requests through `App::set_http_client`
 reqwest_client = { package = "mhr-reqwest-client", version = "0.1" }
 ```
 
-The crates of one release pin each other exactly, so an app always gets one consistent set.
-`gpui_platform` needs `font-kit` on macOS to draw text and `wayland`, `x11` or both on Linux.
-Windows and the web need no features.
+Each release pins exact versions of the other crates in the fork to keep the set consistent.
+On macOS, `gpui_platform` needs `font-kit` to draw text. On Linux, enable `wayland`, `x11`, or
+both. Windows and the web need no features.
 
 ## Moving from gpui-pre
 
-Swap each `gpui-pre` crate for its `mhr-` package and keep the dependency's name, for example
-`gpui = { package = "gpui-pre", version = "=0.3.8" }` becomes
-`gpui = { package = "mhr-gpui", version = "0.2" }`. Code needs no changes.
+Replace each `gpui-pre` package with its `mhr-` equivalent. For example, change
+`gpui = { package = "gpui-pre", version = "=0.3.8" }` to
+`gpui = { package = "mhr-gpui", version = "0.2" }`. Keeping the dependency name `gpui` saves you
+from changing the code.
 
-An app can't use both sets, since each has its own `gpui` types. Every `gpui-pre` crate leaves the
-app's `Cargo.lock`, including those that other dependencies bring in, such as GPUI Kit from
-crates.io, which builds on the `gpui-pre` crates. `cargo tree -i gpui-pre` should then find
-nothing, and `cargo tree -i mhr-gpui` should show one `mhr-gpui`. `gpui-pre-reqwest`, GPUI Kit's
-build of reqwest, stays, since `mhr-reqwest-client` uses it too.
+The two sets of crates define incompatible `gpui` types. Remove all `gpui-pre` crates from the
+app's `Cargo.lock`, including those pulled in by other dependencies like the upstream `gpui-kit`
+package on crates.io. The one exception is `gpui-pre-reqwest`. Keep it because `mhr-reqwest-client`
+also uses GPUI Kit's build of reqwest.
+
+After the switch, `cargo tree -i gpui-pre` should find nothing and `cargo tree -i mhr-gpui` should
+show a single `mhr-gpui`.
 
 | Package | Replaces | Directory |
 |---|---|---|
@@ -56,31 +59,29 @@ build of reqwest, stays, since `mhr-reqwest-client` uses it too.
 | `mhr-ztracing-macro` | `gpui-pre-ztracing-macro` | `crates/ztracing_macro` |
 
 `mhr-gpui-mobile` (`crates/gpui_mobile`) and `mhr-gpui-scroll-harness`
-(`crates/gpui_scroll_harness`) are unpublished, so an app takes them from git.
+(`crates/gpui_scroll_harness`) are unpublished. Use Git dependencies for both.
 `mhr-gpui-screenshot` (`crates/gpui_screenshot`) is published and has no gpui-pre counterpart.
 
 ## From git or a local checkout
 
-A git dependency names the package and a commit:
+For a Git dependency, specify the package and commit:
 
 ```toml
 gpui = { git = "https://github.com/mesa-hills-research/gpui", rev = "<commit>", package = "mhr-gpui" }
 ```
 
-For changes in progress, a `[patch.crates-io]` in the app's root `Cargo.toml` points the published
-crates at a checkout. Patch every `mhr-` crate in the app's `Cargo.lock`, so none of them stays on
-crates.io beside its replacement:
+To try local changes, add `[patch.crates-io]` to the app's root `Cargo.toml`. Check the app's
+`Cargo.lock` for `mhr-` crates from this repository. Point each one at the checkout to avoid
+mixing local and published copies:
 
 ```toml
 [patch.crates-io]
 mhr-gpui          = { path = "../gpui/crates/gpui" }
 mhr-gpui-platform = { path = "../gpui/crates/gpui_platform" }
 mhr-gpui-macros   = { path = "../gpui/crates/gpui_macros" }
-# ...one entry for every mhr- crate in Cargo.lock, with the directories above
+# Add each remaining mhr- crate from Cargo.lock using the directories above.
 ```
 
-Cargo caps lints for git and registry dependencies, and treats path dependencies as the app's own
-code. With `RUSTFLAGS="-D warnings"`, which `actions-rust-lang/setup-rust-toolchain` sets by
-default, gpui's own warnings then fail the build. Rust 1.99 warns three times about gpui's
-profiler, which calls `Atomic*::fetch_update` where 1.99 prefers `try_update`. Use crates.io or git
-entries in CI.
+Use crates.io or Git dependencies in CI. Cargo caps lints for those dependencies but treats path
+dependencies like the app's own code. By default `actions-rust-lang/setup-rust-toolchain` sets
+`RUSTFLAGS="-D warnings"`, so warnings in a local copy of GPUI fail the build.

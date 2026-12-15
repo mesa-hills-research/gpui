@@ -1,6 +1,5 @@
-//! Pictures of a run, a chart of the thumb over every step and a
-//! filmstrip of frames drawn while the wheel scrolls, as a contact sheet
-//! and a GIF.
+//! Plots the scrollbar thumb's position at each step of a run. Saves
+//! frames from wheel scrolling as a contact sheet and a GIF.
 
 use std::{fs::File, io::BufWriter, path::Path, sync::Arc};
 
@@ -15,7 +14,7 @@ use image::RgbaImage;
 use crate::run::{Run, Shot, Step};
 use crate::view::VIEWPORT;
 
-/// The kymograph's height, the track at half its size.
+/// The kymograph height is half the track height.
 const KYMO: f32 = VIEWPORT / 2.;
 /// The ratio plot's height, and the largest ratio it shows.
 const RATIO_HEIGHT: f32 = 180.;
@@ -25,7 +24,8 @@ fn color(value: u32) -> Hsla {
     rgb(value).into()
 }
 
-/// The steps of each leg of a run, and their exact travel, for the chart.
+/// Chart data for one leg of a run, including the steps and exact thumb
+/// travel.
 #[derive(Clone)]
 pub struct ChartLeg {
     pub name: String,
@@ -47,10 +47,10 @@ pub fn chart_legs(run: &Run, exact_travel: &[f32]) -> Vec<ChartLeg> {
         .collect()
 }
 
-/// Two plots over the steps of every leg, side by side. Above, the
-/// thumb's place on its track step by step (gray), with the place exact
-/// heights give it (red). Below, each step's travel as a share of the
-/// exact travel, with 1 marked in green.
+/// Plots every step with the legs side by side. The upper plot shows the
+/// thumb position in gray and the position computed from exact heights in
+/// red. The lower plot shows each step's travel divided by the exact
+/// travel. The green line marks 1.
 pub fn chart(legs: Vec<ChartLeg>, width: f32) -> impl IntoElement {
     let labels = div()
         .flex()
@@ -287,8 +287,8 @@ impl Render for Sheet {
     }
 }
 
-/// Writes a contact sheet of `stills`, with the chart of the run and its
-/// report under them, to `path`.
+/// Writes a contact sheet of `stills` to `path`. The chart and report
+/// appear below the frames.
 pub fn write_sheet(
     app: &mut ScreenshotApp,
     title: String,
@@ -358,8 +358,9 @@ fn half(image: &RgbaImage) -> RgbaImage {
     })
 }
 
-/// A palette of a 6×6×6 color cube and 40 grays, which suits flat UI
-/// colors and anti-aliased text, and the index of a pixel's nearest color.
+/// Builds a palette with a 6×6×6 color cube and 40 grays for flat UI
+/// colors and anti-aliased text. `index_of` finds the nearest palette
+/// color for a pixel.
 fn palette() -> Vec<u8> {
     let mut colors = Vec::with_capacity(256 * 3);
     for r in 0..6u8 {
@@ -388,7 +389,8 @@ fn index_of(pixel: [u8; 4]) -> u8 {
     }
 }
 
-/// Writes `frames` at half size as a looping GIF, `delay_ms` apart.
+/// Writes a looping GIF of `frames` at half size with `delay_ms` between
+/// frames.
 pub fn write_gif(frames: &[RgbaImage], delay_ms: u16, path: &Path) -> Result<()> {
     let first = frames.first().context("no frames for the GIF")?;
     let (width, height) = (first.width() / 2, first.height() / 2);
@@ -407,7 +409,7 @@ pub fn write_gif(frames: &[RgbaImage], delay_ms: u16, path: &Path) -> Result<()>
     Ok(())
 }
 
-/// The caption of the step `shot` is at, for its frame.
+/// Returns the caption for the step captured in `shot`.
 pub fn caption(shot: &Shot, up: bool, exact_travel: f32) -> String {
     let step = &shot.steps[shot.step];
     let before = &shot.steps[shot.step - 1];

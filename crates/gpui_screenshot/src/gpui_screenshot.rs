@@ -1,9 +1,9 @@
 //! Golden-image screenshot tests for GPUI views.
 //!
-//! [`ScreenshotApp`] renders windows headlessly on a software Vulkan driver (Mesa's lavapipe)
-//! with a bundled set of fonts, so a view renders to the same pixels on every run and every
-//! machine with the same Mesa. [`Goldens`] compares the images with PNG files committed next to
-//! the tests and, on a mismatch, writes the actual image and a diff beside them.
+//! [`ScreenshotApp`] renders windows headlessly with Mesa's lavapipe software Vulkan driver and
+//! bundled fonts. Repeated runs on machines with the same Mesa version and CPU class give the
+//! same pixels. [`Goldens`] compares each image with a PNG committed alongside the tests. On
+//! failure it saves the actual image and, if the golden exists and the sizes match, a diff.
 //!
 //! ```ignore
 //! use gpui::{px, size};
@@ -13,9 +13,9 @@
 //! gpui_screenshot::goldens!().assert("my_view", &shot);
 //! ```
 //!
-//! `UPDATE_GOLDENS=1` writes the actual images as the new goldens, and `PRINT_SCREENSHOTS=1`
-//! also prints every image the harness writes as a base64 line, for machines whose files don't
-//! come back on their own. `docs/screenshots.md` in this repository has the details.
+//! Set `UPDATE_GOLDENS=1` to write missing or mismatched goldens. If you can retrieve logs but
+//! not files, set `PRINT_SCREENSHOTS=1` to print each image the harness writes as a line of
+//! base64. See `docs/screenshots.md` in this repository for details.
 
 mod app;
 mod compare;

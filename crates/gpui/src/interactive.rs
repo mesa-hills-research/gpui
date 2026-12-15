@@ -532,11 +532,10 @@ pub struct ScrollWheelEvent {
     /// The phase of the touch event.
     pub touch_phase: TouchPhase,
 
-    /// Whether the event is a coast, the motion that goes on after the fingers lifted. That
-    /// is the system's inertia on macOS (its momentum phase) and on Windows (DirectManipulation's
-    /// inertia), and GPUI's own fling after a finger's swipe. A view that places itself (a
-    /// list told to go to its end, say) can drop the rest of a coast, which the reader no
-    /// longer drives.
+    /// Whether scrolling continues by inertia after the user lifts their fingers. This includes
+    /// the momentum phase on macOS, DirectManipulation inertia on Windows, and GPUI's own fling
+    /// after a swipe. A view that sets its own position can ignore the remaining events. For
+    /// example, a list can stop coasting when asked to jump to the end.
     pub coasting: bool,
 }
 
