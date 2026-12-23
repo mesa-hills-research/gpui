@@ -1118,6 +1118,21 @@ impl TextLayout {
             .collect()
     }
 
+    /// Returns how far a row of the text starts from the left edge when the text is aligned within
+    /// `align_width`. `row` counts from the start of the line at index `line`. See
+    /// [`WrappedLine::row_offset`].
+    pub fn row_offset(
+        &self,
+        line: usize,
+        row: usize,
+        align: TextAlign,
+        align_width: Pixels,
+    ) -> Pixels {
+        let layout = self.0.borrow();
+        let layout = layout.as_ref().expect("measurement has not been performed");
+        layout.lines[line].row_offset(row, align, align_width)
+    }
+
     /// The bounds of this layout.
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().as_ref().unwrap().bounds.unwrap()

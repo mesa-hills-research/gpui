@@ -172,6 +172,7 @@ impl ShapedLine {
         paint_line_background(
             origin,
             &self.layout,
+            Some(&self.text),
             line_height,
             align,
             align_width,
@@ -432,6 +433,7 @@ impl LineLayout {
         paint_line_background(
             origin,
             self,
+            None,
             line_height,
             align,
             align_width,
@@ -517,6 +519,30 @@ impl WrappedLine {
         Ok(())
     }
 
+    /// Returns how far row `row` starts from the left edge of the text when the text is aligned
+    /// within `align_width`. The spaces between the last word of the row and the next row don't
+    /// count.
+    pub fn row_offset(&self, row: usize, align: TextAlign, align_width: Pixels) -> Pixels {
+        let layout = &self.layout.unwrapped_layout;
+        let row_start = row
+            .checked_sub(1)
+            .and_then(|previous| self.wrap_boundaries.get(previous))
+            .map_or(px(0.), |boundary| {
+                layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+                    .position
+                    .x
+            });
+        let boundary = self.wrap_boundaries.get(row);
+        row_offset(
+            layout,
+            Some(&self.text),
+            align,
+            align_width,
+            row_start,
+            boundary,
+        )
+    }
+
     /// Paint the background of line of text to the window.
     pub fn paint_background(
         &self,
@@ -535,6 +561,7 @@ impl WrappedLine {
         paint_line_background(
             origin,
             &self.layout.unwrapped_layout,
+            Some(&self.text),
             line_height,
             align,
             align_width,
@@ -674,6 +701,7 @@ fn paint_line(
     let line_bounds = line_paint_bounds(
         origin,
         layout,
+        text,
         line_height,
         align,
         align_width,
@@ -690,20 +718,16 @@ fn paint_line(
         let mut current_underline: Option<(Point<Pixels>, UnderlineStyle, Range<usize>)> = None;
         let mut current_strikethrough: Option<(Point<Pixels>, StrikethroughStyle)> = None;
         let text_system = cx.text_system().clone();
-        let mut glyph_origin = point(
-            aligned_origin_x(
-                origin,
-                align_width.unwrap_or(layout.width),
-                px(0.0),
-                &align,
-                layout,
-                wraps.peek(),
-            ),
-            origin.y,
-        );
+        let align_width = align_width.unwrap_or(layout.width);
+        let row_x = |row_start: Pixels, boundary: Option<&&WrapBoundary>| {
+            let boundary = boundary.copied();
+            origin.x + row_offset(layout, text, align, align_width, row_start, boundary)
+        };
+        let mut row_start = px(0.);
+        let mut row_origin_x = row_x(row_start, wraps.peek());
+        let mut glyph_origin = point(row_origin_x, origin.y);
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
-        let mut first_glyph_x = origin.x;
         // The row of text painting, by the index of its first glyph and where it starts.
         #[cfg(any(test, feature = "test-support"))]
         let mut row: Option<(usize, Point<Pixels>)> = None;
@@ -711,7 +735,7 @@ fn paint_line(
         let record = |window: &mut Window, row: (usize, Point<Pixels>), end: usize| {
             let (start, at) = row;
             if let Some(words) = text.and_then(|text| text.get(start..end)) {
-                let width = align_width.unwrap_or(layout.width).max(px(1.));
+                let width = align_width.max(px(1.));
                 let bounds = Bounds::new(at, size(width, line_height));
                 window.record_painted_text(
                     words.trim_end(),
@@ -721,38 +745,41 @@ fn paint_line(
                 );
             }
         };
-        #[cfg(not(any(test, feature = "test-support")))]
-        let _ = text;
         for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
-                if glyph_ix == 0 && run_ix == 0 {
-                    first_glyph_x = glyph_origin.x;
-                }
 
-                if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
+                let boundary = WrapBoundary { run_ix, glyph_ix };
+                if wraps.peek() == Some(&&boundary) {
                     wraps.next();
                     #[cfg(any(test, feature = "test-support"))]
                     if let Some(row) = row.take() {
                         record(window, row, glyph.index);
                     }
+                    let words_end = words_end(layout, text, Some(&boundary));
+                    let row_end_x = row_origin_x + words_end - row_start;
+                    let ends_in_spaces = words_end < glyph.position.x;
+                    row_start = glyph.position.x;
+                    row_origin_x = row_x(row_start, wraps.peek());
                     if let Some((underline_origin, underline_style, underline_range)) =
                         current_underline.as_mut()
                     {
-                        if glyph_origin.x == underline_origin.x {
+                        if row_end_x == underline_origin.x && !ends_in_spaces {
                             underline_origin.x -= max_glyph_size.width.half();
                         };
-                        paint_underline(
-                            underline_range.clone(),
-                            *underline_origin,
-                            glyph_origin.x - underline_origin.x,
-                            underline_style,
-                            window,
-                        );
+                        if row_end_x > underline_origin.x {
+                            paint_underline(
+                                underline_range.clone(),
+                                *underline_origin,
+                                row_end_x - underline_origin.x,
+                                underline_style,
+                                window,
+                            );
+                        }
                         if glyph.index < run_end {
-                            underline_origin.x = origin.x;
+                            underline_origin.x = row_origin_x;
                             underline_origin.y += line_height;
                         } else {
                             current_underline = None;
@@ -761,30 +788,25 @@ fn paint_line(
                     if let Some((strikethrough_origin, strikethrough_style)) =
                         current_strikethrough.as_mut()
                     {
-                        if glyph_origin.x == strikethrough_origin.x {
+                        if row_end_x == strikethrough_origin.x && !ends_in_spaces {
                             strikethrough_origin.x -= max_glyph_size.width.half();
                         };
-                        window.paint_strikethrough(
-                            *strikethrough_origin,
-                            glyph_origin.x - strikethrough_origin.x,
-                            strikethrough_style,
-                        );
+                        if row_end_x > strikethrough_origin.x {
+                            window.paint_strikethrough(
+                                *strikethrough_origin,
+                                row_end_x - strikethrough_origin.x,
+                                strikethrough_style,
+                            );
+                        }
                         if glyph.index < run_end {
-                            strikethrough_origin.x = origin.x;
+                            strikethrough_origin.x = row_origin_x;
                             strikethrough_origin.y += line_height;
                         } else {
                             current_strikethrough = None;
                         }
                     }
 
-                    glyph_origin.x = aligned_origin_x(
-                        origin,
-                        align_width.unwrap_or(layout.width),
-                        glyph.position.x,
-                        &align,
-                        layout,
-                        wraps.peek(),
-                    );
+                    glyph_origin.x = row_origin_x;
                     glyph_origin.y += line_height;
                 }
                 prev_glyph_position = glyph.position;
@@ -918,12 +940,7 @@ fn paint_line(
             record(window, row, layout.len);
         }
 
-        let mut last_line_end_x = first_glyph_x + layout.width;
-        if let Some(boundary) = wrap_boundaries.last() {
-            let run = &layout.runs[boundary.run_ix];
-            let glyph = &run.glyphs[boundary.glyph_ix];
-            last_line_end_x -= glyph.position.x;
-        }
+        let last_line_end_x = row_origin_x + layout.width - row_start;
 
         if let Some((mut underline_start, underline_style, underline_range)) =
             current_underline.take()
@@ -958,6 +975,7 @@ fn paint_line(
 fn paint_line_background(
     origin: Point<Pixels>,
     layout: &LineLayout,
+    text: Option<&str>,
     line_height: Pixels,
     align: TextAlign,
     align_width: Option<Pixels>,
@@ -969,6 +987,7 @@ fn paint_line_background(
     let line_bounds = line_paint_bounds(
         origin,
         layout,
+        text,
         line_height,
         align,
         align_width,
@@ -980,17 +999,14 @@ fn paint_line_background(
         let mut run_end = 0;
         let mut current_background: Option<(Point<Pixels>, Hsla)> = None;
         let text_system = cx.text_system().clone();
-        let mut glyph_origin = point(
-            aligned_origin_x(
-                origin,
-                align_width.unwrap_or(layout.width),
-                px(0.0),
-                &align,
-                layout,
-                wraps.peek(),
-            ),
-            origin.y,
-        );
+        let align_width = align_width.unwrap_or(layout.width);
+        let row_x = |row_start: Pixels, boundary: Option<&&WrapBoundary>| {
+            let boundary = boundary.copied();
+            origin.x + row_offset(layout, text, align, align_width, row_start, boundary)
+        };
+        let mut row_start = px(0.);
+        let mut row_origin_x = row_x(row_start, wraps.peek());
+        let mut glyph_origin = point(row_origin_x, origin.y);
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
         for (run_ix, run) in layout.runs.iter().enumerate() {
@@ -999,36 +1015,37 @@ fn paint_line_background(
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
 
-                if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
+                let boundary = WrapBoundary { run_ix, glyph_ix };
+                if wraps.peek() == Some(&&boundary) {
                     wraps.next();
+                    let words_end = words_end(layout, text, Some(&boundary));
+                    let row_end_x = row_origin_x + words_end - row_start;
+                    let ends_in_spaces = words_end < glyph.position.x;
+                    row_start = glyph.position.x;
+                    row_origin_x = row_x(row_start, wraps.peek());
                     if let Some((background_origin, background_color)) = current_background.as_mut()
                     {
-                        if glyph_origin.x == background_origin.x {
+                        if row_end_x == background_origin.x && !ends_in_spaces {
                             background_origin.x -= max_glyph_size.width.half()
                         }
-                        window.paint_quad(fill(
-                            Bounds {
-                                origin: *background_origin,
-                                size: size(glyph_origin.x - background_origin.x, line_height),
-                            },
-                            *background_color,
-                        ));
+                        if row_end_x > background_origin.x {
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: *background_origin,
+                                    size: size(row_end_x - background_origin.x, line_height),
+                                },
+                                *background_color,
+                            ));
+                        }
                         if glyph.index < run_end {
-                            background_origin.x = origin.x;
+                            background_origin.x = row_origin_x;
                             background_origin.y += line_height;
                         } else {
                             current_background = None;
                         }
                     }
 
-                    glyph_origin.x = aligned_origin_x(
-                        origin,
-                        align_width.unwrap_or(layout.width),
-                        glyph.position.x,
-                        &align,
-                        layout,
-                        wraps.peek(),
-                    );
+                    glyph_origin.x = row_origin_x;
                     glyph_origin.y += line_height;
                 }
                 prev_glyph_position = glyph.position;
@@ -1081,12 +1098,7 @@ fn paint_line_background(
             }
         }
 
-        let mut last_line_end_x = origin.x + layout.width;
-        if let Some(boundary) = wrap_boundaries.last() {
-            let run = &layout.runs[boundary.run_ix];
-            let glyph = &run.glyphs[boundary.glyph_ix];
-            last_line_end_x -= glyph.position.x;
-        }
+        let last_line_end_x = row_origin_x + layout.width - row_start;
 
         if let Some((mut background_origin, background_color)) = current_background.take() {
             if last_line_end_x == background_origin.x {
@@ -1108,6 +1120,7 @@ fn paint_line_background(
 fn line_paint_bounds(
     origin: Point<Pixels>,
     layout: &LineLayout,
+    text: Option<&str>,
     line_height: Pixels,
     align: TextAlign,
     align_width: Option<Pixels>,
@@ -1126,21 +1139,18 @@ fn line_paint_bounds(
 
     let align_width = align_width.unwrap_or(layout.width);
     let mut row_start = Pixels::ZERO;
-    let row_ends = wrap_boundaries
-        .iter()
-        .map(|boundary| {
-            layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
-                .position
-                .x
-        })
-        .chain([layout.width]);
-    for (row, row_end) in row_ends.enumerate() {
-        let width = row_end - row_start;
-        let offset = match align {
-            TextAlign::Left => Pixels::ZERO,
-            TextAlign::Center => (align_width - width) / 2.,
-            TextAlign::Right => align_width - width,
+    let boundaries = wrap_boundaries.iter().map(Some).chain([None]);
+    for (row, boundary) in boundaries.enumerate() {
+        let row_end = match boundary {
+            Some(boundary) => {
+                layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+                    .position
+                    .x
+            }
+            None => layout.width,
         };
+        let width = row_end - row_start;
+        let offset = row_offset(layout, text, align, align_width, row_start, boundary);
         bounds = bounds.union(&Bounds::new(
             point(origin.x + offset, origin.y + line_height * row as f32),
             size(width, line_height),
@@ -1150,26 +1160,59 @@ fn line_paint_bounds(
     bounds
 }
 
-fn aligned_origin_x(
-    origin: Point<Pixels>,
-    align_width: Pixels,
-    last_glyph_x: Pixels,
-    align: &TextAlign,
-    layout: &LineLayout,
-    wrap_boundary: Option<&&WrapBoundary>,
-) -> Pixels {
-    let end_of_line = if let Some(WrapBoundary { run_ix, glyph_ix }) = wrap_boundary {
-        layout.runs[*run_ix].glyphs[*glyph_ix].position.x
-    } else {
-        layout.width
+/// Returns where the words of a row end in the unwrapped line. The next row starts at `boundary`.
+///
+/// The spaces before it hang over the edge of the row, as in CSS. They don't count when the row is
+/// placed, and they have no underline, strikethrough, or background.
+fn words_end(layout: &LineLayout, text: Option<&str>, boundary: Option<&WrapBoundary>) -> Pixels {
+    let (run_ix, glyph_ix, end) = match boundary {
+        Some(&WrapBoundary { run_ix, glyph_ix }) => {
+            let glyph = &layout.runs[run_ix].glyphs[glyph_ix];
+            (run_ix, glyph_ix, glyph.position.x)
+        }
+        None => (layout.runs.len(), 0, layout.width),
     };
+    let Some(text) = text else {
+        return end;
+    };
+    let last_glyphs = layout.runs.get(run_ix).map(|run| &run.glyphs[..glyph_ix]);
+    let earlier_glyphs = layout.runs[..run_ix].iter().rev();
+    last_glyphs
+        .into_iter()
+        .chain(earlier_glyphs.map(|run| run.glyphs.as_slice()))
+        .flat_map(|glyphs| glyphs.iter().rev())
+        .take_while(|glyph| {
+            text.get(glyph.index..)
+                .is_some_and(|rest| rest.starts_with(' '))
+        })
+        .last()
+        .map_or(end, |space| space.position.x)
+}
 
-    let line_width = end_of_line - last_glyph_x;
-
+/// Returns how far a row starts from the left edge of the text. The row goes from `row_start` in
+/// the unwrapped line to the glyph at `boundary`, or to the end of the line.
+fn row_offset(
+    layout: &LineLayout,
+    text: Option<&str>,
+    align: TextAlign,
+    align_width: Pixels,
+    row_start: Pixels,
+    boundary: Option<&WrapBoundary>,
+) -> Pixels {
+    if align == TextAlign::Left {
+        return Pixels::ZERO;
+    }
+    let words_width = words_end(layout, text, boundary) - row_start;
+    let width = if boundary.is_some() {
+        words_width
+    } else {
+        // At the end of the text, only the spaces that don't fit hang over the edge.
+        (layout.width - row_start).min(words_width.max(align_width))
+    };
     match align {
-        TextAlign::Left => origin.x,
-        TextAlign::Center => (origin.x * 2.0 + align_width - line_width) / 2.0,
-        TextAlign::Right => origin.x + align_width - line_width,
+        TextAlign::Left => Pixels::ZERO,
+        TextAlign::Center => (align_width - width) / 2.,
+        TextAlign::Right => align_width - width,
     }
 }
 
@@ -1250,6 +1293,7 @@ mod tests {
                     line_paint_bounds(
                         origin,
                         &line.layout,
+                        Some(&line.text),
                         line_height,
                         align,
                         align_width.map(px),
@@ -1269,6 +1313,7 @@ mod tests {
                 line_paint_bounds(
                     origin,
                     &empty.layout,
+                    Some(&empty.text),
                     line_height,
                     align,
                     Some(px(100.)),
@@ -1587,6 +1632,86 @@ mod tests {
                     ]
                 );
                 assert_underline_primitives_eq(&window.next_frame.scene.underlines, &original);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn the_space_at_the_end_of_a_row_is_not_part_of_it(cx: &mut TestAppContext) {
+        test_underline_handler_at_scales(cx, |window, cx| {
+            let style = UnderlineStyle {
+                thickness: px(1.),
+                color: Some(black()),
+                wavy: false,
+            };
+            // Every glyph is 8 px wide.
+            let line = underline_test_line(
+                "ab cd  e ",
+                &[DecorationRun {
+                    len: 9,
+                    color: black(),
+                    background_color: Some(black()),
+                    underline: Some(style),
+                    strikethrough: None,
+                }],
+                false,
+                window,
+            );
+            let boundary = |glyph_ix| WrapBoundary {
+                run_ix: 0,
+                glyph_ix,
+            };
+            let line = WrappedLine {
+                layout: Arc::new(WrappedLineLayout {
+                    unwrapped_layout: line.layout,
+                    wrap_boundaries: [boundary(3), boundary(7)].into_iter().collect(),
+                    wrap_width: Some(px(16.)),
+                }),
+                text: line.text,
+                decoration_runs: line.decoration_runs.into_vec(),
+            };
+            // The last row keeps its space where it fits.
+            for (align, align_width, rows) in [
+                (TextAlign::Left, 32., [(0., 16.), (0., 16.), (0., 16.)]),
+                (TextAlign::Center, 32., [(8., 16.), (8., 16.), (8., 16.)]),
+                (TextAlign::Right, 32., [(16., 16.), (16., 16.), (16., 16.)]),
+                (TextAlign::Right, 12., [(-4., 16.), (-4., 16.), (0., 16.)]),
+            ] {
+                let origin = point(px(40.), px(20.));
+                let line_height = px(20.);
+                let mut strokes = Vec::new();
+                paint_line(
+                    origin,
+                    &line.unwrapped_layout,
+                    Some(&line.text),
+                    line_height,
+                    align,
+                    Some(px(align_width)),
+                    &line.decoration_runs,
+                    &line.wrap_boundaries,
+                    GlyphColors::default(),
+                    window,
+                    cx,
+                    &mut |_, start, width, _, _| strokes.push((start.x - origin.x, width)),
+                )
+                .unwrap();
+                let rows = rows.map(|(start, width)| (px(start), px(width)));
+                assert_eq!(strokes, rows, "{align:?} in {align_width} px");
+
+                window.next_frame.scene.clear();
+                let bounds = Bounds::new(origin, size(px(align_width), px(60.)));
+                line.paint_background(origin, line_height, align, Some(bounds), window, cx)
+                    .unwrap();
+                let quads = window.next_frame.scene.quads.iter();
+                let painted = quads.map(|quad| quad.bounds).collect::<Vec<_>>();
+                let expected = [0, 1, 2].map(|row| {
+                    let (start, width) = rows[row];
+                    assert_eq!(line.row_offset(row, align, px(align_width)), start);
+                    let row_origin = point(origin.x + start, origin.y + line_height * row);
+                    let row_bounds = Bounds::new(row_origin, size(width, line_height));
+                    row_bounds.scale(window.scale_factor())
+                });
+                assert_eq!(painted, expected, "{align:?} in {align_width} px");
             }
         });
     }

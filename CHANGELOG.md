@@ -62,6 +62,13 @@ detail.
   the picture was, and so was one with a size in pixels.
 - Style sheets and `style` attributes count toward the limits of an SVG by their length and their
   declarations.
+- The space at the end of a wrapped line doesn't count, as in CSS. A word that fits on the line stays
+  there, where it moved to the next one if the space after it didn't fit. Centered and right-aligned
+  lines are placed by their words, and an underline, a strikethrough, or a background ends with the
+  last word. On the second line of centered text and on those after it, they also began at the left
+  edge instead of at the first word.
+- `TextLayout::row_offset` and `WrappedLine::row_offset` return how far a line is moved to center or
+  right-align it, for an element that draws on top of the text.
 
 ## 0.2.1
 

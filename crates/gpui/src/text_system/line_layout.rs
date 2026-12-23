@@ -230,21 +230,25 @@ impl LineLayout {
                 continue;
             }
 
+            // Spaces that don't fit at the end of a row hang over its edge, as in CSS.
+            if ch == ' ' {
+                prev_ch = ch;
+                continue;
+            }
+
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
             if LineWrapper::is_word_char(ch) {
-                if prev_ch == ' ' && ch != ' ' && first_non_whitespace_ix.is_some() {
+                if prev_ch == ' ' && first_non_whitespace_ix.is_some() {
                     last_candidate_ix = Some(boundary);
                     last_candidate_x = x;
                 }
-            } else {
-                if ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
+            } else if first_non_whitespace_ix.is_some() {
+                last_candidate_ix = Some(boundary);
+                last_candidate_x = x;
             }
 
-            if ch != ' ' && first_non_whitespace_ix.is_none() {
+            if first_non_whitespace_ix.is_none() {
                 first_non_whitespace_ix = Some(boundary);
             }
 
@@ -1178,6 +1182,32 @@ mod tests {
             .iter()
             .map(|g| f32::from(g.position.x))
             .collect()
+    }
+
+    #[test]
+    fn spaces_at_the_end_of_a_row_hang_over_its_edge() {
+        // Every glyph is 10 px wide.
+        let wrap = |text: &str, wrap_width: f32| {
+            let glyphs = (0..text.len()).map(|index| glyph_at(10. * index as f32, index));
+            let layout = LineLayout {
+                width: px(10. * text.len() as f32),
+                len: text.len(),
+                ..make_layout(glyphs.collect())
+            };
+            let boundaries = layout.compute_wrap_boundaries(text, px(wrap_width), None);
+            let rows = boundaries.iter().map(|boundary| boundary.glyph_ix);
+            rows.collect::<Vec<_>>()
+        };
+        for (text, wrap_width, rows) in [
+            ("aa bb cc", 50., &[6][..]),
+            ("aa bb   cc", 50., &[8]),
+            ("aa bb cc", 49., &[3, 6]),
+            ("aa bb   ", 50., &[]),
+            ("       aa", 50., &[7]),
+            ("aaaaaaa", 30., &[3, 6]),
+        ] {
+            assert_eq!(wrap(text, wrap_width), rows, "{text:?} in {wrap_width} px");
+        }
     }
 
     #[test]

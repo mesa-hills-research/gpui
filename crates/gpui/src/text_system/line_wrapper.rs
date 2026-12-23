@@ -1,3 +1,4 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 use crate::{FontId, Pixels, SharedString, TextRun, TextSystem, px};
 use collections::HashMap;
 use std::{borrow::Cow, iter, sync::Arc};
@@ -445,8 +446,9 @@ impl LineWrapper {
             width += char_width;
 
             if line < max_lines - 1 {
-                // Before the last line: replicate wrap_line's boundary logic.
-                if width > wrap_width && ix > last_wrap_ix {
+                // Before the last line: replicate the boundary logic of wrapped text, where the
+                // spaces at the end of a row hang over its edge.
+                if c != ' ' && width > wrap_width && ix > last_wrap_ix {
                     if let (None, Some(first_nw)) = (indent, first_non_whitespace_ix) {
                         indent = Some(Self::MAX_INDENT.min((first_nw - last_wrap_ix) as u32));
                     }
@@ -474,7 +476,7 @@ impl LineWrapper {
                     truncate_ix = ix + c.len_utf8();
                 }
 
-                if width > wrap_width {
+                if c != ' ' && width > wrap_width {
                     let truncated = text[..truncate_ix]
                         .trim_end_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation());
                     let result = SharedString::from(format!("{truncated}{truncation_affix}"));
@@ -1415,6 +1417,28 @@ mod tests {
             text,
             "Text that fits should not be modified"
         );
+    }
+
+    #[test]
+    fn test_multiline_truncation_ignores_spaces_at_the_end_of_a_row() {
+        let mut wrapper = build_wrapper();
+        let word: Pixels = "cccccc".chars().map(|c| wrapper.width_for_char(c)).sum();
+        for (text, truncated) in [
+            ("cccccc cccccc", "cccccc cccccc"),
+            ("cccccc cccccc ", "cccccc cccccc "),
+            ("cccccc cccccc cc", "cccccc ccccc\u{2026}"),
+        ] {
+            let runs = generate_test_runs(&[text.len()]);
+            let (result, _) = wrapper.truncate_wrapped_line(
+                text.into(),
+                word + px(0.1),
+                2,
+                "\u{2026}",
+                &runs,
+                TruncateFrom::End,
+            );
+            assert_eq!(result.as_ref(), truncated);
+        }
     }
 
     #[test]

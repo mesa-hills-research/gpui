@@ -784,6 +784,17 @@ style. Taffy makes a leaf with an aspect ratio at least as tall as its width ask
 a height. A picture with a width and a height now measures itself instead. The ratio still sets its
 height if that's a percentage of an element without a height.
 
+### Spaces at the end of a wrapped line
+
+`LineLayout::compute_wrap_boundaries` in `src/text_system/line_layout.rs` of `mhr-gpui` wraps only at
+a glyph that isn't a space, so the spaces before it can hang over the edge. `paint_line`,
+`paint_line_background`, and `line_paint_bounds` in `src/text_system/line.rs` leave them out of the
+line. At the end of the text, spaces still count where they fit, as with `white-space: pre-wrap`.
+
+`LineWrapper::truncate_wrapped_line` follows the same rule, because it has to agree with the layout.
+`LineWrapper::wrap_line` still counts the space. Editors use it, and a caret needs room behind the
+space.
+
 ## The mobile crate
 
 `crates/gpui_mobile` tracks `main` in
