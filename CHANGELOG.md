@@ -73,6 +73,9 @@ detail.
 - While a screen reader runs, `list` and `uniform_list` also draw the item above and the one below
   those in view. A screen reader only finds items that are drawn, so it couldn't move past the edge
   of the view.
+- With `test-support`, `mhr-gpui-windows` has a `DirectXHeadlessRenderer`, and
+  `gpui_platform::current_headless_renderer` returns it on Windows. A test can draw with Direct3D and
+  read the picture, also on a machine without a graphics card.
 
 ## 0.2.1
 

@@ -10,8 +10,8 @@
   screenshots of plain GPUI elements with golden images.
 
 CI runs Clippy and the workspace tests on Linux, Windows, and macOS. The Linux run includes the
-screenshot harness tests. On macOS, `crates/gpui_screenshot/tests/renderers.rs` draws with Metal, and
-on Windows a release build compiles the Direct3D shaders. See
+screenshot harness tests. `crates/gpui_screenshot/tests/renderers.rs` draws with Metal on macOS and
+with Direct3D on Windows, where a release build also compiles the shaders. See
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) for the commands.
 
 The [GPUI Kit fork](https://github.com/mesa-hills-research/gpui_kit) also exercises the GPUI
@@ -32,7 +32,8 @@ depend on `criterion` and `bench_metrics`.
 
 GPUI's test platform can render windows and read back the pixels. Pass a renderer factory to
 `HeadlessAppContext::with_platform`. The `gpui_platform::current_headless_renderer()` factory
-returns a `WgpuHeadlessRenderer` on Linux and a Metal renderer on macOS.
+returns a `WgpuHeadlessRenderer` on Linux, a Metal renderer on macOS, and a Direct3D renderer on
+Windows.
 
 Enable `test-support` on `mhr-gpui`, `mhr-gpui-platform`, and `mhr-gpui-wgpu`:
 

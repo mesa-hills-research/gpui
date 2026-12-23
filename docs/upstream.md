@@ -804,6 +804,13 @@ request to scroll from one of them unless the focus is in it.
 
 See `crates/gpui_screenshot/tests/accessibility.rs` for the test.
 
+### Direct3D without a window
+
+`DirectXHeadlessRenderer` in `src/directx_renderer.rs` of `mhr-gpui-windows` draws into a texture
+instead of a swap chain. `DirectXResources` therefore holds its swap chain as an `Option`. A window
+always has one. Windows lists its software renderer, WARP, as the last graphics adapter, so tests
+draw on a machine without a graphics card too.
+
 ## The mobile crate
 
 `crates/gpui_mobile` tracks `main` in

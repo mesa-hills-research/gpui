@@ -1,6 +1,6 @@
 //! Rounded clips, shadows, underlines, and paths look the same in every renderer. On a Mac this
-//! draws with Metal.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+//! draws with Metal, and on Windows with Direct3D.
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 
 use std::sync::Arc;
 
@@ -22,6 +22,8 @@ fn renderer() -> anyhow::Result<Option<Box<dyn PlatformHeadlessRenderer>>> {
     let renderer = gpui_wgpu::WgpuHeadlessRenderer::new_software()?;
     #[cfg(target_os = "macos")]
     let renderer = gpui_macos::metal_renderer::MetalHeadlessRenderer::new();
+    #[cfg(target_os = "windows")]
+    let renderer = gpui_windows::DirectXHeadlessRenderer::new()?;
     Ok(Some(Box::new(renderer)))
 }
 

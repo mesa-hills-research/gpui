@@ -1,3 +1,4 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 //! Convenience crate that re-exports GPUI's platform traits and the
 //! `current_platform` constructor so consumers don't need `#[cfg]` gating.
 
@@ -123,7 +124,17 @@ pub fn current_headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::Platfo
             .map(|renderer| Some(Box::new(renderer) as Box<dyn gpui::PlatformHeadlessRenderer>))
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(all(target_os = "windows", feature = "test-support"))]
+    {
+        let renderer = gpui_windows::DirectXHeadlessRenderer::new()?;
+        Ok(Some(Box::new(renderer)))
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        all(target_os = "windows", feature = "test-support")
+    )))]
     {
         Ok(None)
     }

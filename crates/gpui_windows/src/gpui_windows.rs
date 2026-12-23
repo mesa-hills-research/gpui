@@ -39,6 +39,8 @@ pub(crate) use vsync::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
+#[cfg(feature = "test-support")]
+pub use directx_renderer::DirectXHeadlessRenderer;
 pub use platform::WindowsPlatform;
 
 /// A DirectWrite text system for testing text layout without a GPU.

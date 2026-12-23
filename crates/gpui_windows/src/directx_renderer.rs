@@ -70,7 +70,8 @@ pub(crate) struct DirectXRendererDevices {
 
 struct DirectXResources {
     // Direct3D rendering objects
-    swap_chain: IDXGISwapChain1,
+    /// `None` without a window. The render target is a plain texture then.
+    swap_chain: Option<IDXGISwapChain1>,
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
 
@@ -214,9 +215,11 @@ impl DirectXRenderer {
         } else {
             let composition = DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), hwnd)
                 .context("Creating DirectComposition")?;
-            composition
-                .set_swap_chain(&resources.swap_chain)
-                .context("Setting swap chain for DirectComposition")?;
+            if let Some(swap_chain) = &resources.swap_chain {
+                composition
+                    .set_swap_chain(swap_chain)
+                    .context("Setting swap chain for DirectComposition")?;
+            }
             Some(composition)
         };
 
@@ -281,13 +284,11 @@ impl DirectXRenderer {
 
     #[inline]
     fn present(&mut self) -> Result<()> {
-        let result = unsafe {
-            self.resources
-                .as_ref()
-                .expect("resources missing")
-                .swap_chain
-                .Present(0, DXGI_PRESENT(0))
+        let resources = self.resources.as_ref().expect("resources missing");
+        let Some(swap_chain) = &resources.swap_chain else {
+            return Ok(());
         };
+        let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
         result.ok().context("Presenting swap chain failed")
     }
 
@@ -344,7 +345,9 @@ impl DirectXRenderer {
         } else {
             let composition =
                 DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)?;
-            composition.set_swap_chain(&resources.swap_chain)?;
+            if let Some(swap_chain) = &resources.swap_chain {
+                composition.set_swap_chain(swap_chain)?;
+            }
             Some(composition)
         };
 
@@ -540,17 +543,18 @@ impl DirectXRenderer {
         // The app might have moved to a monitor that's attached to a different graphics device.
         // When a graphics device is removed or reset, the desktop resolution often changes, resulting in a window size change.
         // But here we just return the error, because we are handling device lost scenarios elsewhere.
-        unsafe {
-            resources
-                .swap_chain
-                .ResizeBuffers(
-                    BUFFER_COUNT as u32,
-                    width,
-                    height,
-                    RENDER_TARGET_FORMAT,
-                    DXGI_SWAP_CHAIN_FLAG(0),
-                )
-                .context("Failed to resize swap chain")?;
+        if let Some(swap_chain) = &resources.swap_chain {
+            unsafe {
+                swap_chain
+                    .ResizeBuffers(
+                        BUFFER_COUNT as u32,
+                        width,
+                        height,
+                        RENDER_TARGET_FORMAT,
+                        DXGI_SWAP_CHAIN_FLAG(0),
+                    )
+                    .context("Failed to resize swap chain")?;
+            }
         }
 
         resources.recreate_resources(devices, width, height)?;
@@ -932,7 +936,16 @@ impl DirectXResources {
                 height,
             )?
         };
+        Self::with_swap_chain(devices, width, height, Some(swap_chain))
+    }
 
+    /// Without a swap chain, everything is drawn into a texture.
+    fn with_swap_chain(
+        devices: &DirectXRendererDevices,
+        width: u32,
+        height: u32,
+        swap_chain: Option<IDXGISwapChain1>,
+    ) -> Result<Self> {
         let (
             render_target,
             render_target_view,
@@ -941,7 +954,7 @@ impl DirectXResources {
             path_intermediate_msaa_texture,
             path_intermediate_msaa_view,
             viewport,
-        ) = create_resources(devices, &swap_chain, width, height)?;
+        ) = create_resources(devices, swap_chain.as_ref(), width, height)?;
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(Self {
@@ -971,7 +984,7 @@ impl DirectXResources {
             path_intermediate_msaa_texture,
             path_intermediate_msaa_view,
             viewport,
-        ) = create_resources(devices, &self.swap_chain, width, height)?;
+        ) = create_resources(devices, self.swap_chain.as_ref(), width, height)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
         self.path_intermediate_texture = path_intermediate_texture;
@@ -1400,7 +1413,7 @@ fn create_swap_chain(
 #[inline]
 fn create_resources(
     devices: &DirectXRendererDevices,
-    swap_chain: &IDXGISwapChain1,
+    swap_chain: Option<&IDXGISwapChain1>,
     width: u32,
     height: u32,
 ) -> Result<(
@@ -1413,7 +1426,7 @@ fn create_resources(
     D3D11_VIEWPORT,
 )> {
     let (render_target, render_target_view) =
-        create_render_target_and_its_view(swap_chain, &devices.device)?;
+        create_render_target_and_its_view(swap_chain, &devices.device, width, height)?;
     let (path_intermediate_texture, path_intermediate_srv) =
         create_path_intermediate_texture(&devices.device, width, height)?;
     let (path_intermediate_msaa_texture, path_intermediate_msaa_view) =
@@ -1439,10 +1452,34 @@ fn create_resources(
 
 #[inline]
 fn create_render_target_and_its_view(
-    swap_chain: &IDXGISwapChain1,
+    swap_chain: Option<&IDXGISwapChain1>,
     device: &ID3D11Device,
+    width: u32,
+    height: u32,
 ) -> Result<(ID3D11Texture2D, Option<ID3D11RenderTargetView>)> {
-    let render_target: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0) }?;
+    let render_target: ID3D11Texture2D = match swap_chain {
+        Some(swap_chain) => unsafe { swap_chain.GetBuffer(0) }?,
+        None => {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: RENDER_TARGET_FORMAT,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut texture = None;
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }?;
+            texture.context("creating the texture to draw into")?
+        }
+    };
     let mut render_target_view = None;
     unsafe { device.CreateRenderTargetView(&render_target, None, Some(&mut render_target_view))? };
     Ok((render_target, render_target_view))
@@ -1735,6 +1772,55 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
         debug_device.ReportLiveDeviceObjects(D3D11_RLDO_DETAIL)?;
     }
     Ok(())
+}
+
+/// Draws scenes with Direct3D into images, without a window. On a machine without a graphics card, it
+/// draws with WARP, which is part of Windows.
+#[cfg(feature = "test-support")]
+pub struct DirectXHeadlessRenderer(DirectXRenderer);
+
+#[cfg(feature = "test-support")]
+impl DirectXHeadlessRenderer {
+    /// Creates a renderer on the first graphics adapter that can run it.
+    pub fn new() -> Result<Self> {
+        let devices = DirectXRendererDevices::new(&DirectXDevices::new()?, true)?;
+        let resources = DirectXResources::with_swap_chain(&devices, 1, 1, None)?;
+        Ok(Self(DirectXRenderer {
+            hwnd: HWND::default(),
+            atlas: Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context)),
+            globals: DirectXGlobalElements::new(&devices.device)?,
+            pipelines: DirectXRenderPipelines::new(&devices.device)?,
+            devices: Some(devices),
+            resources: Some(resources),
+            direct_composition: None,
+            font_info: DirectXRenderer::get_font_info(),
+            width: 1,
+            height: 1,
+            skip_draws: false,
+        }))
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl PlatformHeadlessRenderer for DirectXHeadlessRenderer {
+    fn render_scene_to_image(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> Result<image::RgbaImage> {
+        self.0.resize(size)?;
+        self.0
+            .render_to_image(scene, WindowBackgroundAppearance::Opaque)
+    }
+
+    fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<()> {
+        self.0.resize(size)?;
+        self.0.draw(scene, WindowBackgroundAppearance::Opaque)
+    }
+
+    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+        self.0.sprite_atlas()
+    }
 }
 
 const BUFFER_COUNT: usize = 3;
