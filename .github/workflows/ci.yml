@@ -81,14 +81,15 @@ jobs:
       # Clippy includes type checks, so a separate `cargo check` is redundant.
       # `--all-targets` adds the tests, examples, and benchmarks.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- --deny warnings
+        run: cargo clippy --workspace --all-targets --locked --keep-going -- --deny warnings
       # The build script compiles the Direct3D shaders only in a release build.
       - name: Compile the shaders
-        if: ${{ runner.os == 'Windows' }}
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: cargo check --release -p mhr-gpui-windows --locked
       # `--tests` skips the examples Clippy builds and the doctests.
       # Some mhr-gpui-mobile doctests don't compile.
       - name: Test
+        if: ${{ !cancelled() }}
         run: cargo test --workspace --tests --locked --no-fail-fast
       - name: Upload screenshot failures
         if: ${{ failure() && runner.os == 'Linux' }}
