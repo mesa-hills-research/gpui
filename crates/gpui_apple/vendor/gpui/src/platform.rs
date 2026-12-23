@@ -43,18 +43,16 @@ use crate::{
     LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
     RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene, ShapedGlyph,
     ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window, WindowControlArea,
-    hash, point, px, size,
+    hash, image_decoder, point, px, size,
 };
+use anyhow::Result;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use anyhow::bail;
-use anyhow::{Context as _, Result};
 use async_task::Runnable;
 use collections::FxHashMap;
 use futures::channel::oneshot;
 #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
 use image::RgbaImage;
-use image::codecs::gif::GifDecoder;
-use image::{AnimationDecoder as _, DynamicImage, Frame};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use scheduler::Instant;
 pub use scheduler::RunnableMeta;
@@ -65,7 +63,6 @@ use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
-use std::io::Cursor;
 use std::ops;
 use std::time::Duration;
 use std::{
@@ -1780,6 +1777,12 @@ pub trait AtlasBackend {
     ) -> Result<AtlasTile>;
 
     fn remove(&mut self, tile: AtlasTile);
+
+    /// Returns the width and height of the largest texture. A larger tile is refused before a
+    /// texture is made for it.
+    fn max_tile_side(&self) -> DevicePixels {
+        DevicePixels(i32::MAX)
+    }
 }
 
 #[doc(hidden)]
@@ -1825,6 +1828,15 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
                 let Some((size, bytes)) = build()? else {
                     return Ok(None);
                 };
+                let max = self.backend.max_tile_side();
+                anyhow::ensure!(
+                    size.width <= max && size.height <= max,
+                    "a picture of {} x {} px doesn't fit the graphics card, which takes {} px \
+                     each way",
+                    size.width.0,
+                    size.height.0,
+                    max.0
+                );
                 let tile = self
                     .backend
                     .insert(entry.key().texture_kind(), size, &bytes)?;
@@ -3242,33 +3254,6 @@ pub struct Image {
     pub id: u64,
 }
 
-pub(crate) fn decode_static_image(
-    bytes: &[u8],
-    format: image::ImageFormat,
-) -> Result<SmallVec<[Frame; 1]>> {
-    let decoder = image::ImageReader::with_format(Cursor::new(bytes), format)
-        .into_decoder()
-        .context("creating image decoder")?;
-    decode_static_image_from_decoder(decoder)
-}
-
-pub(crate) fn decode_static_image_from_decoder(
-    mut decoder: impl image::ImageDecoder,
-) -> Result<SmallVec<[Frame; 1]>> {
-    let orientation = decoder
-        .orientation()
-        .context("reading decoder's orientation")?;
-    let mut image = DynamicImage::from_decoder(decoder).context("decoding image")?;
-    image.apply_orientation(orientation);
-
-    let mut data = image.into_rgba8();
-    for pixel in data.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-
-    Ok(SmallVec::from_elem(Frame::new(data), 1))
-}
-
 impl Hash for Image {
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write_u64(self.id);
@@ -3330,47 +3315,26 @@ impl Image {
     }
 
     /// Convert the clipboard image to an `ImageData` object.
+    ///
+    /// Fails if the picture takes more than [`SvgRenderer::max_image_bytes`]. An animation that
+    /// takes more keeps the frames that fit.
     pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
-        let frames = match self.format {
-            ImageFormat::Gif => {
-                let decoder = GifDecoder::new(Cursor::new(&self.bytes))?;
-                let mut frames = SmallVec::new();
-
-                for frame in decoder.into_frames() {
-                    match frame {
-                        Ok(mut frame) => {
-                            // Convert from RGBA to BGRA.
-                            for pixel in frame.buffer_mut().chunks_exact_mut(4) {
-                                pixel.swap(0, 2);
-                            }
-                            frames.push(frame);
-                        }
-                        Err(err) => {
-                            log::debug!("Skipping GIF frame due to decode error: {err}");
-                        }
-                    }
-                }
-
-                if frames.is_empty() {
-                    anyhow::bail!("GIF could not be decoded: all frames failed");
-                }
-
-                frames
-            }
-            ImageFormat::Png => decode_static_image(&self.bytes, image::ImageFormat::Png)?,
-            ImageFormat::Jpeg => decode_static_image(&self.bytes, image::ImageFormat::Jpeg)?,
-            ImageFormat::Webp => decode_static_image(&self.bytes, image::ImageFormat::WebP)?,
-            ImageFormat::Bmp => decode_static_image(&self.bytes, image::ImageFormat::Bmp)?,
-            ImageFormat::Tiff => decode_static_image(&self.bytes, image::ImageFormat::Tiff)?,
-            ImageFormat::Ico => decode_static_image(&self.bytes, image::ImageFormat::Ico)?,
+        let format = match self.format {
             ImageFormat::Svg => {
                 return svg_renderer
                     .render_single_frame(&self.bytes, 1.0)
                     .map_err(Into::into);
             }
-            ImageFormat::Pnm => decode_static_image(&self.bytes, image::ImageFormat::Pnm)?,
+            ImageFormat::Png => image::ImageFormat::Png,
+            ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+            ImageFormat::Webp => image::ImageFormat::WebP,
+            ImageFormat::Gif => image::ImageFormat::Gif,
+            ImageFormat::Bmp => image::ImageFormat::Bmp,
+            ImageFormat::Tiff => image::ImageFormat::Tiff,
+            ImageFormat::Ico => image::ImageFormat::Ico,
+            ImageFormat::Pnm => image::ImageFormat::Pnm,
         };
-
+        let frames = image_decoder::decode(&self.bytes, format, svg_renderer.max_image_bytes())?;
         Ok(Arc::new(RenderImage::new(frames)))
     }
 
@@ -3491,6 +3455,7 @@ mod image_tests {
 #[cfg(test)]
 mod atlas_tests {
     use super::*;
+    use anyhow::Context as _;
 
     const TILE_SIZE: Size<DevicePixels> = Size {
         width: DevicePixels(1),
@@ -3529,6 +3494,10 @@ mod atlas_tests {
         fn remove(&mut self, tile: AtlasTile) {
             self.removed_tiles.push(tile);
         }
+
+        fn max_tile_side(&self) -> DevicePixels {
+            DevicePixels(16384)
+        }
     }
 
     fn image_key(image_id: usize) -> AtlasKey {
@@ -3536,6 +3505,17 @@ mod atlas_tests {
             image_id: crate::ImageId(image_id),
             frame_index: 0,
         })
+    }
+
+    #[test]
+    fn a_tile_larger_than_a_texture_is_refused() {
+        let mut state = AtlasState::new(RecordingAtlasBackend::default());
+        for (width, height) in [(16385, 1), (1, 16385)] {
+            let size = size(DevicePixels(width), DevicePixels(height));
+            let mut build = || Ok(Some((size, Cow::Borrowed(&[][..]))));
+            assert!(state.get_or_insert_with(image_key(1), &mut build).is_err());
+        }
+        assert_eq!(state.backend.insert_calls, 0);
     }
 
     fn build_tile() -> Result<Option<(Size<DevicePixels>, Cow<'static, [u8]>)>> {

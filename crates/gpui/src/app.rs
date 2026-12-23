@@ -205,7 +205,8 @@ impl Application {
         let mut context_lock = self.0.borrow_mut();
         let asset_source = Arc::new(asset_source);
         context_lock.asset_source = asset_source.clone();
-        context_lock.svg_renderer = SvgRenderer::new(asset_source);
+        context_lock.svg_renderer =
+            SvgRenderer::new(asset_source).with_max_image_bytes(context_lock.max_image_bytes());
         drop(context_lock);
         self
     }
@@ -1850,6 +1851,24 @@ impl App {
         self.platform.set_activation_policy(policy);
     }
 
+    /// Returns the most memory that one decoded picture may take, in bytes. The default is 256 MB,
+    /// which holds a picture of 8192 x 8192.
+    ///
+    /// A picture takes 4 bytes a pixel, and an animation that for each frame, whatever the size
+    /// of the file. [`crate::img`] shows its fallback for a picture that would take more. An
+    /// animation keeps the frames that fit. While a picture is decoded, it may take up to three
+    /// times as much for a moment, and some decoders take a few hundred MB more whatever the limit
+    /// is.
+    pub fn max_image_bytes(&self) -> usize {
+        self.svg_renderer.max_image_bytes()
+    }
+
+    /// Sets the most memory that one decoded picture may take. Applies to pictures that aren't
+    /// loaded yet. See [`Self::max_image_bytes`].
+    pub fn set_max_image_bytes(&mut self, max_bytes: usize) {
+        self.svg_renderer.set_max_image_bytes(max_bytes);
+    }
+
     /// Returns the SVG renderer used by the application.
     pub fn svg_renderer(&self) -> SvgRenderer {
         self.svg_renderer.clone()
@@ -3386,6 +3405,10 @@ pub enum InputPreference {
 pub struct KeystrokeEvent {
     /// The keystroke that occurred
     pub keystroke: Keystroke,
+
+    /// Whether the key repeats because it's held down, as in [`KeyDownEvent::is_held`]. X11 doesn't tell
+    /// a repeat from a press, so it's always false there.
+    pub is_held: bool,
 
     /// Whether this keystroke should prefer character input or key bindings.
     /// This is [`InputPreference::CharacterInput`] when the platform prefers text for the key

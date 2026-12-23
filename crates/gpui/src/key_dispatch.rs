@@ -1379,6 +1379,42 @@ mod tests {
     }
 
     #[crate::test]
+    fn test_interceptors_and_observers_tell_a_repeat_from_a_press(cx: &mut TestAppContext) {
+        let (cx, _, _) =
+            setup_pending_input_test(cx, [KeyBinding::new("enter", TestAction, Some("Terminal"))]);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscriptions = cx.update(|_, cx| {
+            let (intercepted, observed) = (seen.clone(), seen.clone());
+            [
+                cx.intercept_keystrokes(move |event, _, _| {
+                    intercepted
+                        .borrow_mut()
+                        .push(("intercepted", event.is_held))
+                }),
+                cx.observe_keystrokes(move |event, _, _| {
+                    observed.borrow_mut().push(("observed", event.is_held))
+                }),
+            ]
+        });
+        // One key has a binding and the other doesn't, because observers hear of them on two paths.
+        for key in ["enter", "f5"] {
+            for is_held in [false, true] {
+                seen.borrow_mut().clear();
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                assert_eq!(
+                    *seen.borrow(),
+                    [("intercepted", is_held), ("observed", is_held)],
+                    "{key}"
+                );
+            }
+        }
+    }
+
+    #[crate::test]
     fn test_standalone_modifier_dispatch(cx: &mut TestAppContext) {
         let (cx, action_count, _) =
             setup_pending_input_test(cx, [KeyBinding::new("shift", TestAction, Some("Terminal"))]);

@@ -125,6 +125,22 @@ impl LoadedFont {
                 .wght_axis
                 .is_none_or(|axis| clamp_weight(axis, weight) == self.weight)
     }
+
+    /// Returns how far the outline of `letter` goes above the baseline, in font units.
+    fn letter_height(&self, letter: char) -> Option<f32> {
+        let font = self.font.as_swash();
+        let glyph = font.charmap().map(letter);
+        if glyph == 0 {
+            return None;
+        }
+        // Without a size, the outline is in font units.
+        let outline = ScaleContext::new()
+            .builder(font)
+            .normalized_coords(&self.coords)
+            .build()
+            .scale_outline(glyph)?;
+        Some(outline.bounds().max.y)
+    }
 }
 
 fn clamp_weight((min, max): (f32, f32), weight: Weight) -> Weight {
@@ -291,6 +307,15 @@ impl PlatformTextSystem for CosmicTextSystem {
         let lock = self.0.read();
         let loaded_font = lock.loaded_font(font_id);
         let metrics = loaded_font.font.as_swash().metrics(&loaded_font.coords);
+        // Fonts with an old `OS/2` table don't tell these two heights. CSS engines measure the
+        // letters then.
+        let height_or = |height: f32, letter| {
+            if height > 0. {
+                height
+            } else {
+                loaded_font.letter_height(letter).unwrap_or(0.)
+            }
+        };
 
         FontMetrics {
             units_per_em: metrics.units_per_em as u32,
@@ -299,8 +324,8 @@ impl PlatformTextSystem for CosmicTextSystem {
             line_gap: metrics.leading,
             underline_position: metrics.underline_offset,
             underline_thickness: metrics.stroke_size,
-            cap_height: metrics.cap_height,
-            x_height: metrics.x_height,
+            cap_height: height_or(metrics.cap_height, 'H'),
+            x_height: height_or(metrics.x_height, 'x'),
             bounding_box: Bounds {
                 origin: point(0.0, 0.0),
                 size: size(metrics.max_width, metrics.ascent + metrics.descent),
@@ -1415,6 +1440,30 @@ mod tests {
                 (gpui::FontWeight::NORMAL, gpui::FontStyle::Normal)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_font_without_letter_heights_has_those_of_its_letters() -> Result<()> {
+        let metrics = |font: Vec<u8>| -> Result<FontMetrics> {
+            let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
+            text_system.add_fonts(vec![Cow::Owned(font)])?;
+            let font_id = text_system.font_id(&gpui::font("IBM Plex Sans"))?;
+            Ok(text_system.font_metrics(font_id))
+        };
+        let stated = metrics(IBM_PLEX.to_vec())?;
+        assert!(stated.x_height > 400. && stated.cap_height > stated.x_height);
+
+        // The heights are only there since version 2 of the table.
+        let mut old = IBM_PLEX.to_vec();
+        let record = old.windows(4).position(|tag| tag == b"OS/2").unwrap();
+        let table = u32::from_be_bytes(old[record + 8..record + 12].try_into()?) as usize;
+        old[table..table + 2].copy_from_slice(&1u16.to_be_bytes());
+        let measured = metrics(old)?;
+        assert_eq!(
+            (measured.cap_height, measured.x_height),
+            (stated.cap_height, stated.x_height)
+        );
         Ok(())
     }
 

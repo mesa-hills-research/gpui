@@ -1,3 +1,4 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 #include <metal_stdlib>
 #include <simd/simd.h>
 
@@ -28,6 +29,8 @@ float pick_corner_radius(float2 center_to_point, Corners_ScaledPixels corner_rad
 float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
                Corners_ScaledPixels corner_radii);
 float quad_sdf_impl(float2 center_to_point, float corner_radius);
+float rounded_clip_coverage(uint clip, float2 position,
+                            constant RoundedClip *rounded_clips);
 float gaussian(float x, float sigma);
 float2 erf(float2 x);
 float blur_along_x(float x, float y, float sigma, float corner,
@@ -99,8 +102,12 @@ vertex QuadVertexOutput quad_vertex(uint unit_vertex_id [[vertex_id]],
 
 fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
                               constant Quad *quads
-                              [[buffer(QuadInputIndex_Quads)]]) {
+                              [[buffer(QuadInputIndex_Quads)]],
+                              constant RoundedClip *rounded_clips
+                              [[buffer(ClipInputIndex_RoundedClips)]]) {
   Quad quad = quads[input.quad_id];
+  float clip_coverage = rounded_clip_coverage(quad.background.clip,
+                                              input.position.xy, rounded_clips);
   float4 background_color = fill_color(quad.background, input.position.xy, quad.bounds,
     input.background_solid, input.background_color0, input.background_color1);
 
@@ -115,7 +122,7 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
       quad.border_widths.right == 0.0 &&
       quad.border_widths.bottom == 0.0 &&
       unrounded) {
-    return background_color;
+    return background_color * float4(1.0, 1.0, 1.0, clip_coverage);
   }
 
   float2 size = float2(quad.bounds.size.width, quad.bounds.size.height);
@@ -175,7 +182,7 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
 
   // Fast path for points that must be part of the background
   if (is_within_inner_straight_border && !is_near_rounded_corner) {
-    return background_color;
+    return background_color * float4(1.0, 1.0, 1.0, clip_coverage);
   }
 
   // Signed distance of the point to the outside edge of the quad's border
@@ -393,7 +400,8 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
                 saturate(antialias_threshold - inner_sdf));
   }
 
-  return color * float4(1.0, 1.0, 1.0, saturate(antialias_threshold - outer_sdf));
+  float coverage = min(clip_coverage, saturate(antialias_threshold - outer_sdf));
+  return color * float4(1.0, 1.0, 1.0, coverage);
 }
 
 // Returns the dash velocity of a corner given the dash velocity of the two
@@ -469,7 +477,7 @@ vertex ShadowVertexOutput shadow_vertex(
   Shadow shadow = shadows[shadow_id];
 
   Bounds_ScaledPixels bounds;
-  if (shadow.inset != 0u) {
+  if (shadow.inset == 1u) {
     bounds = shadow.element_bounds;
   } else {
     // Leave room for the gaussian tail outside the shadow rect.
@@ -496,7 +504,9 @@ vertex ShadowVertexOutput shadow_vertex(
 
 fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
                                 constant Shadow *shadows
-                                [[buffer(ShadowInputIndex_Shadows)]]) {
+                                [[buffer(ShadowInputIndex_Shadows)]],
+                                constant RoundedClip *rounded_clips
+                                [[buffer(ClipInputIndex_RoundedClips)]]) {
   Shadow shadow = shadows[input.shadow_id];
 
   float2 origin = float2(shadow.bounds.origin.x, shadow.bounds.origin.y);
@@ -542,15 +552,21 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
     }
   }
 
-  if (shadow.inset != 0u) {
+  if (shadow.inset == 1u) {
     // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
     // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
     alpha = 1. - alpha;
     float element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
                                       shadow.element_corner_radii);
     alpha *= saturate(0.5 - element_distance);
+  } else if (shadow.inset == 2u) {
+    // The element doesn't hide the shadow under it, so it's left out there.
+    float element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
+                                      shadow.element_corner_radii);
+    alpha *= saturate(0.5 + element_distance);
   }
 
+  alpha *= rounded_clip_coverage(shadow.clip, input.position.xy, rounded_clips);
   return input.color * float4(1., 1., 1., alpha);
 }
 
@@ -589,11 +605,15 @@ vertex UnderlineVertexOutput underline_vertex(
 
 fragment float4 underline_fragment(UnderlineFragmentInput input [[stage_in]],
                                    constant Underline *underlines
-                                   [[buffer(UnderlineInputIndex_Underlines)]]) {
+                                   [[buffer(UnderlineInputIndex_Underlines)]],
+                                   constant RoundedClip *rounded_clips
+                                   [[buffer(ClipInputIndex_RoundedClips)]]) {
   const float WAVE_FREQUENCY = 2.0;
   const float WAVE_HEIGHT_RATIO = 0.8;
 
   Underline underline = underlines[input.underline_id];
+  float clip_coverage = rounded_clip_coverage(underline.clip, input.position.xy,
+                                              rounded_clips);
   if (underline.wavy) {
     float half_thickness = underline.thickness * 0.5;
     float2 origin =
@@ -612,9 +632,9 @@ fragment float4 underline_fragment(UnderlineFragmentInput input [[stage_in]],
     float distance_from_bottom_border = distance_in_pixels + half_thickness;
     float alpha = saturate(
         0.5 - max(-distance_from_bottom_border, distance_from_top_border));
-    return input.color * float4(1., 1., 1., alpha);
+    return input.color * float4(1., 1., 1., alpha * clip_coverage);
   } else {
-    return input.color;
+    return input.color * float4(1., 1., 1., clip_coverage);
   }
 }
 
@@ -622,6 +642,7 @@ struct MonochromeSpriteVertexOutput {
   float4 position [[position]];
   float2 tile_position;
   float4 color [[flat]];
+  uint clip [[flat]];
   float4 clip_distance;
 };
 
@@ -629,6 +650,7 @@ struct MonochromeSpriteFragmentInput {
   float4 position [[position]];
   float2 tile_position;
   float4 color [[flat]];
+  uint clip [[flat]];
   float4 clip_distance;
 };
 
@@ -652,12 +674,14 @@ vertex MonochromeSpriteVertexOutput monochrome_sprite_vertex(
       device_position,
       tile_position,
       color,
+      sprite.clip,
       {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
 }
 
 fragment float4 monochrome_sprite_fragment(
     MonochromeSpriteFragmentInput input [[stage_in]],
     constant MonochromeSprite *sprites [[buffer(SpriteInputIndex_Sprites)]],
+    constant RoundedClip *rounded_clips [[buffer(ClipInputIndex_RoundedClips)]],
     texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]]) {
   if (any(input.clip_distance < float4(0.0))) {
     return float4(0.0);
@@ -668,7 +692,7 @@ fragment float4 monochrome_sprite_fragment(
   float4 sample =
       atlas_texture.sample(atlas_texture_sampler, input.tile_position);
   float4 color = input.color;
-  color.a *= sample.a;
+  color.a *= sample.a * rounded_clip_coverage(input.clip, input.position.xy, rounded_clips);
   return color;
 }
 
@@ -711,6 +735,7 @@ vertex PolychromeSpriteVertexOutput polychrome_sprite_vertex(
 fragment float4 polychrome_sprite_fragment(
     PolychromeSpriteFragmentInput input [[stage_in]],
     constant PolychromeSprite *sprites [[buffer(SpriteInputIndex_Sprites)]],
+    constant RoundedClip *rounded_clips [[buffer(ClipInputIndex_RoundedClips)]],
     texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]]) {
   PolychromeSprite sprite = sprites[input.sprite_id];
   constexpr sampler atlas_texture_sampler(mag_filter::linear,
@@ -727,7 +752,8 @@ fragment float4 polychrome_sprite_fragment(
     color.g = grayscale;
     color.b = grayscale;
   }
-  color.a *= sprite.opacity * saturate(0.5 - distance);
+  float clip_coverage = rounded_clip_coverage(sprite.clip, input.position.xy, rounded_clips);
+  color.a *= sprite.opacity * min(clip_coverage, saturate(0.5 - distance));
   return color;
 }
 
@@ -771,7 +797,8 @@ vertex PathRasterizationVertexOutput path_rasterization_vertex(
 
 fragment float4 path_rasterization_fragment(
   PathRasterizationFragmentInput input [[stage_in]],
-  constant PathRasterizationVertex *vertices [[buffer(PathRasterizationInputIndex_Vertices)]]
+  constant PathRasterizationVertex *vertices [[buffer(PathRasterizationInputIndex_Vertices)]],
+  constant RoundedClip *rounded_clips [[buffer(ClipInputIndex_RoundedClips)]]
 ) {
   float2 dx = dfdx(input.st_position);
   float2 dy = dfdy(input.st_position);
@@ -791,6 +818,7 @@ fragment float4 path_rasterization_fragment(
     float distance = f / length(gradient);
     alpha = saturate(0.5 - distance);
   }
+  alpha *= rounded_clip_coverage(background.clip, input.position.xy, rounded_clips);
 
   GradientColor gradient_color = prepare_fill_color(
     background.tag,
@@ -850,12 +878,14 @@ fragment float4 path_sprite_fragment(
 struct SurfaceVertexOutput {
   float4 position [[position]];
   float2 texture_position;
+  uint clip [[flat]];
   float clip_distance [[clip_distance]][4];
 };
 
 struct SurfaceFragmentInput {
   float4 position [[position]];
   float2 texture_position;
+  uint clip [[flat]];
 };
 
 vertex SurfaceVertexOutput surface_vertex(
@@ -878,10 +908,13 @@ vertex SurfaceVertexOutput surface_vertex(
   return SurfaceVertexOutput{
       device_position,
       texture_position,
+      surface.clip,
       {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
 }
 
 fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
+                                 constant RoundedClip *rounded_clips
+                                 [[buffer(ClipInputIndex_RoundedClips)]],
                                  texture2d<float> y_texture
                                  [[texture(SurfaceInputIndex_YTexture)]],
                                  texture2d<float> cb_cr_texture
@@ -896,7 +929,9 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
       y_texture.sample(texture_sampler, input.texture_position).r,
       cb_cr_texture.sample(texture_sampler, input.texture_position).rg, 1.0);
 
-  return ycbcrToRGBTransform * ycbcr;
+  float4 color = ycbcrToRGBTransform * ycbcr;
+  color.a *= rounded_clip_coverage(input.clip, input.position.xy, rounded_clips);
+  return color;
 }
 
 float4 hsla_to_rgba(Hsla hsla) {
@@ -1087,6 +1122,23 @@ float quad_sdf_impl(float2 corner_center_to_point, float corner_radius) {
 
         return signed_distance_to_inset_quad - corner_radius;
     }
+}
+
+// Returns how much of the pixel at `position` is inside the rounded clip and those around it.
+// Clips are counted from 1, and 0 is none.
+//
+// Where edges coincide, the smallest coverage is right and the product would be too light. So a
+// quad takes the smaller of this and its own coverage too.
+float rounded_clip_coverage(uint clip, float2 position,
+                            constant RoundedClip *rounded_clips) {
+  float coverage = 1.0;
+  for (int depth = 0; depth < 8 && clip != 0; depth++) {
+    RoundedClip rounded_clip = rounded_clips[clip - 1];
+    float distance = quad_sdf(position, rounded_clip.bounds, rounded_clip.corner_radii);
+    coverage = min(coverage, saturate(0.5 - distance));
+    clip = rounded_clip.outer;
+  }
+  return coverage;
 }
 
 // A standard gaussian function, used for weighting samples

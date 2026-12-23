@@ -10,8 +10,9 @@
   screenshots of plain GPUI elements with golden images.
 
 CI runs Clippy and the workspace tests on Linux, Windows, and macOS. The Linux run includes the
-screenshot harness tests. See [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) for the
-commands.
+screenshot harness tests. On macOS, `crates/gpui_screenshot/tests/renderers.rs` draws with Metal, and
+on Windows a release build compiles the Direct3D shaders. See
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) for the commands.
 
 The [GPUI Kit fork](https://github.com/mesa-hills-research/gpui_kit) also exercises the GPUI
 crates through about 2,650 tests. To run them, check out the fork and point its

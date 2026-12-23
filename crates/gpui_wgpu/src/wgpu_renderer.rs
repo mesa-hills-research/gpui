@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use collections::FxHashMap;
 use gpui::{
     AtlasTextureId, Background, Bounds, DevicePixels, GpuSpecs, Path, Point, PrimitiveBatch,
-    ScaledPixels, Scene, Size, get_gamma_correction_ratios,
+    RoundedClip, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
 };
 use log::warn;
 #[cfg(not(target_family = "wasm"))]
@@ -20,6 +20,10 @@ use std::sync::Arc;
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
+
+/// The most rounded clips of a frame on WebGL2, where they're in a uniform buffer. They take 12 KB
+/// of the 16 KB that it guarantees. What's in further clips is clipped to rectangles.
+const WEBGL_ROUNDED_CLIPS: usize = 256;
 
 /// Shader variant for backends with storage buffer support: the shared shader
 /// logic plus the storage-buffer instance transport.
@@ -188,6 +192,7 @@ struct WgpuResources {
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
     globals_buffer: wgpu::Buffer,
+    rounded_clips_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     path_globals_bind_group: wgpu::BindGroup,
     instance_data: InstanceData,
@@ -513,6 +518,20 @@ impl WgpuRendererCore {
                             min_binding_size: NonZeroU64::new(
                                 std::mem::size_of::<GammaParams>() as u64
                             ),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: if uses_webgl_instance_data {
+                                wgpu::BufferBindingType::Uniform
+                            } else {
+                                wgpu::BufferBindingType::Storage { read_only: true }
+                            },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
                         },
                         count: None,
                     },
@@ -1292,50 +1311,26 @@ impl WgpuRendererCore {
                 device.limits().min_storage_buffer_offset_alignment as u64,
             )
         };
-        let globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals_bind_group"),
-            layout: &bind_group_layouts.globals,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &globals_buffer,
-                        offset: 0,
-                        size: NonZeroU64::new(globals_size),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &globals_buffer,
-                        offset: gamma_offset,
-                        size: NonZeroU64::new(gamma_size),
-                    }),
-                },
-            ],
-        });
-        let path_globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("path_globals_bind_group"),
-            layout: &bind_group_layouts.globals,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &globals_buffer,
-                        offset: path_globals_offset,
-                        size: NonZeroU64::new(globals_size),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &globals_buffer,
-                        offset: gamma_offset,
-                        size: NonZeroU64::new(gamma_size),
-                    }),
-                },
-            ],
-        });
+        let rounded_clips_buffer = Self::create_rounded_clips_buffer(
+            &device,
+            uses_webgl_instance_data,
+            WEBGL_ROUNDED_CLIPS,
+        );
+        let globals_bind_group = |label, globals_offset| {
+            Self::create_globals_bind_group(
+                &device,
+                &bind_group_layouts,
+                label,
+                &globals_buffer,
+                globals_offset,
+                gamma_offset,
+                &rounded_clips_buffer,
+            )
+        };
+        let (globals_bind_group, path_globals_bind_group) = (
+            globals_bind_group("globals_bind_group", 0),
+            globals_bind_group("path_globals_bind_group", path_globals_offset),
+        );
         let max_texture_size = device.limits().max_texture_dimension_2d;
 
         Self {
@@ -1347,6 +1342,7 @@ impl WgpuRendererCore {
                 atlas_sampler,
                 atlas_texture_bind_groups: FxHashMap::default(),
                 globals_buffer,
+                rounded_clips_buffer,
                 globals_bind_group,
                 path_globals_bind_group,
                 instance_data,
@@ -1369,6 +1365,103 @@ impl WgpuRendererCore {
             target_format,
             max_texture_size,
         }
+    }
+
+    fn create_rounded_clips_buffer(
+        device: &wgpu::Device,
+        uses_webgl_instance_data: bool,
+        capacity: usize,
+    ) -> wgpu::Buffer {
+        let usage = if uses_webgl_instance_data {
+            wgpu::BufferUsages::UNIFORM
+        } else {
+            wgpu::BufferUsages::STORAGE
+        };
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rounded_clips_buffer"),
+            size: (capacity * std::mem::size_of::<RoundedClip>()) as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn create_globals_bind_group(
+        device: &wgpu::Device,
+        layouts: &WgpuBindGroupLayouts,
+        label: &str,
+        globals_buffer: &wgpu::Buffer,
+        globals_offset: u64,
+        gamma_offset: u64,
+        rounded_clips_buffer: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &layouts.globals,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: globals_buffer,
+                        offset: globals_offset,
+                        size: NonZeroU64::new(std::mem::size_of::<GlobalParams>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: globals_buffer,
+                        offset: gamma_offset,
+                        size: NonZeroU64::new(std::mem::size_of::<GammaParams>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: rounded_clips_buffer.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn write_rounded_clips(&mut self, clips: &[RoundedClip]) {
+        if clips.is_empty() {
+            return;
+        }
+        let clips = if self.uses_webgl_instance_data {
+            &clips[..clips.len().min(WEBGL_ROUNDED_CLIPS)]
+        } else {
+            clips
+        };
+        let size = std::mem::size_of_val(clips) as u64;
+        if size > self.resources.rounded_clips_buffer.size() {
+            let resources = &mut self.resources;
+            resources.rounded_clips_buffer = Self::create_rounded_clips_buffer(
+                &resources.device,
+                self.uses_webgl_instance_data,
+                clips.len().next_power_of_two(),
+            );
+            let globals_bind_group = |label, globals_offset| {
+                Self::create_globals_bind_group(
+                    &resources.device,
+                    &resources.bind_group_layouts,
+                    label,
+                    &resources.globals_buffer,
+                    globals_offset,
+                    self.gamma_offset,
+                    &resources.rounded_clips_buffer,
+                )
+            };
+            let (globals, path_globals) = (
+                globals_bind_group("globals_bind_group", 0),
+                globals_bind_group("path_globals_bind_group", self.path_globals_offset),
+            );
+            resources.globals_bind_group = globals;
+            resources.path_globals_bind_group = path_globals;
+        }
+        self.resources
+            .queue
+            .write_buffer(&self.resources.rounded_clips_buffer, 0, unsafe {
+                Self::instance_bytes(clips)
+            });
     }
 
     fn resources(&self) -> &WgpuResources {
@@ -1468,6 +1561,7 @@ impl WgpuRendererCore {
             self.gamma_offset,
             bytemuck::bytes_of(&gamma_params),
         );
+        self.write_rounded_clips(&scene.rounded_clips);
 
         self.record_frame(scene, target_view, clear_color)
             .inspect_err(|_| {
@@ -2825,6 +2919,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 28 * 4);
         assert_eq!(std::mem::size_of::<PolychromeSprite>(), 24 * 4);
+        assert_eq!(std::mem::size_of::<RoundedClip>(), 12 * 4);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 use std::{
     hash::{Hash, Hasher},
     iter, mem,
@@ -188,6 +189,9 @@ pub struct Style {
     /// How children overflowing their container should affect layout
     #[refineable]
     pub overflow: Point<Overflow>,
+    /// Whether children that overflow are clipped to the rounded corners too. Has no effect while
+    /// `overflow` is visible on either axis.
+    pub clip_rounded: bool,
     /// How much space (in points) should be reserved for the scrollbars of `Overflow::Scroll` and `Overflow::Auto` nodes.
     pub scrollbar_width: AbsoluteLength,
     /// Whether both x and y axis should be scrollable at the same time.
@@ -684,6 +688,41 @@ impl Style {
         }
     }
 
+    /// Returns the corner radii of the content mask, for an element with `clip_rounded`. Like the
+    /// mask, they follow the inner edge of the border.
+    pub(crate) fn overflow_corner_radii(
+        &self,
+        bounds: Bounds<Pixels>,
+        rem_size: Pixels,
+    ) -> Option<Corners<Pixels>> {
+        if !self.clip_rounded
+            || self.overflow.x == Overflow::Visible
+            || self.overflow.y == Overflow::Visible
+        {
+            return None;
+        }
+        let radii = self
+            .corner_radii
+            .to_pixels(rem_size)
+            .clamp_radii_for_quad_size(bounds.size);
+        let has_border = self
+            .border_color
+            .is_some_and(|color| !color.is_transparent());
+        if !has_border {
+            return Some(radii);
+        }
+        let borders = self.border_widths.to_pixels(rem_size);
+        let inner = |radius: Pixels, beside: Pixels, above: Pixels| {
+            (radius - beside.max(above)).max(Pixels::ZERO)
+        };
+        Some(Corners {
+            top_left: inner(radii.top_left, borders.left, borders.top),
+            top_right: inner(radii.top_right, borders.right, borders.top),
+            bottom_right: inner(radii.bottom_right, borders.right, borders.bottom),
+            bottom_left: inner(radii.bottom_left, borders.left, borders.bottom),
+        })
+    }
+
     /// Paints the background of an element styled with this style.
     pub fn paint(
         &self,
@@ -708,10 +747,28 @@ impl Style {
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
-        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
-
         let background_color = self.background.as_ref().and_then(Fill::color);
-        if background_color.is_some_and(|color| !color.is_transparent()) {
+        let is_opaque = background_color.is_some_and(|color| color.is_opaque())
+            && window.element_opacity() >= 1.;
+        window.paint_drop_shadows_of(bounds, corner_radii, &self.box_shadow, is_opaque);
+
+        let border_widths = self.border_widths.to_pixels(rem_size);
+        if background_color
+            .as_ref()
+            .is_some_and(|color| !color.is_transparent())
+            && corner_radii != Corners::default()
+            && window.element_opacity() >= 1.
+            && self.border_style == BorderStyle::Solid
+            && self.border_color.is_some_and(|color| color.is_opaque())
+            && !border_widths.any(|width| *width <= Pixels::ZERO)
+        {
+            window.paint_background(
+                bounds,
+                corner_radii,
+                background_color.unwrap_or_default(),
+                border_widths,
+            );
+        } else if background_color.is_some_and(|color| !color.is_transparent()) {
             let mut border_color = match background_color {
                 Some(color) => match color.tag {
                     BackgroundTag::Solid
@@ -742,7 +799,6 @@ impl Style {
         continuation(window, cx);
 
         if self.is_border_visible() {
-            let border_widths = self.border_widths.to_pixels(rem_size);
             let mut background = self.border_color.unwrap_or_default();
             background.a = 0.;
             window.paint_quad(quad(
@@ -777,6 +833,7 @@ impl Default for Style {
                 x: Overflow::Visible,
                 y: Overflow::Visible,
             },
+            clip_rounded: false,
             allow_concurrent_scroll: false,
             restrict_scroll_to_axis: false,
             scrollbar_width: AbsoluteLength::default(),

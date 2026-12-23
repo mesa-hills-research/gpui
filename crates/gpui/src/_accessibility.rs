@@ -182,6 +182,24 @@
 //! ID, and the global ID takes into account the IDs of all ancestors, this
 //! works too.
 //!
+//! ### Plain strings
+//!
+//! A string without [`text!`] has no node, so a screen reader doesn't find it. An element with
+//! [`aria_reads_text`][InteractiveElement::aria_reads_text] gives every plain string and
+//! [`StyledText`] inside it a node:
+//! ```rust
+//! # use gpui::*;
+//! div()
+//!     .aria_reads_text(true)
+//!     .child("Your changes are saved.")
+//!     .child(div().id("undo").role(Role::Button).aria_label("Undo").child("Undo"));
+//! ```
+//! The first string becomes a label. The second is left out, since the button has a name.
+//!
+//! The ID of such a node comes from the view that draws the string, the node around it, and its
+//! number among that view's strings there. It stays the same when the text changes, and moves on
+//! when a string is added before it. Use [`text!`] where that matters, as in a list that changes.
+//!
 //! Occasionally, you will need to create a [`Text`] element with *no* ID. You
 //! can achieve this with [`Text::new_inaccessible`]. If you are creating a
 //! custom UI component (e.g. a button), you may want this so that you can set a

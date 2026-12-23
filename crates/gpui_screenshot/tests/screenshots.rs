@@ -3,8 +3,8 @@
 #![cfg(target_os = "linux")]
 
 use gpui::{
-    AppContext as _, Context, FontWeight, IntoElement, ParentElement as _, Render, Styled as _,
-    Window, div, px, rgb, size,
+    AppContext as _, Bounds, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Render,
+    Styled as _, UnderlineStyle, Window, canvas, div, fill, point, px, rgb, rgba, size, white,
 };
 use gpui_screenshot::{MONO_FAMILY, ScreenshotApp, goldens};
 
@@ -197,4 +197,39 @@ fn every_thread_renders_the_same_pixels() {
     for image in &images[1..] {
         assert!(*image == images[0], "two threads rendered different images");
     }
+}
+
+/// A line of a translucent color looks like a rectangle of that color.
+#[test]
+fn a_translucent_underline_has_its_own_opacity() {
+    let mut app = ScreenshotApp::new().unwrap();
+    let color = Hsla::from(rgba(0x00000080));
+    let shot = app
+        .render_element(size(px(60.), px(30.)), 1., move |_, _| {
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    window.paint_quad(fill(bounds, white()));
+                    let at = |y| point(px(10.), px(y));
+                    window.paint_quad(fill(Bounds::new(at(5.), size(px(40.), px(4.))), color));
+                    let underline = |wavy| UnderlineStyle {
+                        thickness: px(4.),
+                        color: Some(color),
+                        wavy,
+                    };
+                    window.paint_underline(at(12.), px(40.), &underline(false));
+                    window.paint_underline(at(17.), px(40.), &underline(true));
+                },
+            )
+            .size_full()
+        })
+        .unwrap();
+    let at = |y| shot.image.get_pixel(30, y).0;
+    assert_eq!(at(6), at(13));
+    let darkest = (17..29).map(|y| at(y)[0]).min().unwrap();
+    assert_eq!(
+        at(6)[0],
+        darkest,
+        "the wave is as dark in the middle of its line"
+    );
 }

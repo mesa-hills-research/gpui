@@ -10,9 +10,9 @@ enum FacadePath {
     Name(String),
 }
 
-// The packages of the facade crate, in the order they are tried. `gpui-kit` is the name it had
-// before it was published as `mhr-gpui-kit`, and apps that still depend on it keep working.
-const FACADE_PACKAGES: [&str; 2] = ["mhr-gpui-kit", "gpui-kit"];
+// The packages of the facade crate, in the order they are tried. `sitka-gpui` was published as
+// `mhr-gpui-kit` before, and as `gpui-kit` before that. Apps that still depend on those keep working.
+const FACADE_PACKAGES: [&str; 3] = ["sitka-gpui", "mhr-gpui-kit", "gpui-kit"];
 
 pub(crate) fn rewrite(stream: TokenStream) -> TokenStream {
     let facade = find_facade();
@@ -128,12 +128,18 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_kit_under_either_package_name() {
+    fn finds_the_kit_under_each_package_name() {
         let app = |dependency: &str| {
             format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n{dependency}\n")
         };
         let name = |name: &str| Some(FacadePath::Name(name.into()));
 
+        assert_eq!(facade_of(&app("sitka-gpui = \"0.11\""), false), name("sitka_gpui"));
+        let renamed = "kit = { package = \"sitka-gpui\", version = \"0.11\" }";
+        assert_eq!(facade_of(&app(renamed), false), name("kit"));
+        // An app in the middle of a move, with both of them, uses the new one.
+        let both = "mhr-gpui-kit = \"0.7\"\nsitka-gpui = \"0.11\"";
+        assert_eq!(facade_of(&app(both), false), name("sitka_gpui"));
         // An app that depends only on mhr-gpui-kit imports its library, gpui_kit.
         assert_eq!(facade_of(&app("mhr-gpui-kit = \"0.7\""), false), name("gpui_kit"));
         // A rename gives the name it is imported as.
@@ -144,9 +150,11 @@ mod tests {
         // The package before it was published as mhr-gpui-kit.
         assert_eq!(facade_of(&app("gpui-kit = \"0.7\""), false), name("gpui_kit"));
         // The kit itself uses `crate`, except in its tests/, which import it by its library name.
-        let kit = "[package]\nname = \"mhr-gpui-kit\"\nversion = \"0.7.0\"\n";
-        assert_eq!(facade_of(kit, false), Some(FacadePath::Itself));
-        assert_eq!(facade_of(kit, true), name("gpui_kit"));
+        for (package, library) in [("sitka-gpui", "sitka_gpui"), ("mhr-gpui-kit", "gpui_kit")] {
+            let kit = format!("[package]\nname = \"{package}\"\nversion = \"0.7.0\"\n");
+            assert_eq!(facade_of(&kit, false), Some(FacadePath::Itself));
+            assert_eq!(facade_of(&kit, true), name(library));
+        }
         // An app with gpui alone keeps `gpui::`.
         assert_eq!(facade_of(&app("gpui = { package = \"mhr-gpui\", version = \"0.1\" }"), false), None);
     }

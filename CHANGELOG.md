@@ -5,6 +5,62 @@ version, and a requirement such as `version = "0.1"` picks up the newest 0.1.x o
 [docs/upstream.md](docs/upstream.md#changes-to-the-gpui-crates) describes each change in more
 detail.
 
+## Unreleased
+
+- A click on something that can also be dragged may move up to 4 px before it becomes a drag. The
+  limit was 2 px, and hands move more than that in about 2 of 100 clicks. Those clicks did nothing.
+  An element without a click handler, such as a slider or a divider, keeps the limit of 2 px.
+- `drag_distance` on an element sets the limit for it.
+- `KeystrokeEvent::is_held` tells an interceptor or an observer that a key repeats because it's held
+  down. Only a key listener could see that before, and it runs after the key bindings. X11 doesn't
+  tell a repeat from a press. If you construct a `KeystrokeEvent`, add the field.
+- SVGs draw without reading files. An `<image>` or `<feImage>` shows a picture that the SVG holds in a
+  `data:` URL.
+- `clip_rounded` on an element clips its children to its rounded corners. `overflow_hidden` and
+  `overflow_scroll` clip to a rectangle as before, and `clip_rounded` goes beside one of them.
+  `Window::with_rounded_content_mask` does the same for an element that paints itself. It clips
+  quads, text, pictures, paths, and shadows, and clips inside clips. Elements without it are drawn
+  as before, at the same cost.
+- Shadows look as in CSS. The corners of a shadow with a spread grow or shrink with it, where they kept
+  the radius of the element. A shadow no longer shows through an element with a translucent fill or
+  with none, such as a focus ring around a field.
+- The fill of an element no longer shows as a thin line outside an opaque border at round corners.
+- A decoded picture may take 256 MB with all its frames, which holds one of 8192 x 8192.
+  `App::set_max_image_bytes` changes that, for example for an application that shows larger photos.
+  `img` shows its fallback for a picture that takes more. An animation that breaks off or takes more
+  keeps the frames before that.
+- `img` shows its fallback for every picture that can't be decoded, and for one that's wider or taller
+  than the largest texture of the graphics card.
+- `img` no longer decodes OpenEXR.
+- `SvgRenderer::with_max_image_bytes` sets the limit for the pictures decoded with that renderer.
+- An animated WebP in an `Image` plays, as it does from a file. It showed its first frame.
+- `PathBuilder::dash_array` draws a solid line if the line would have more than 16,383 dashes, or if
+  the lengths are all zero or include a negative one. An empty array means a solid line too.
+- SVGs are read and drawn by resvg 0.51 instead of 0.46. Patterns, masks, and markers may refer back
+  to themselves. Text in an SVG is shaped by HarfRust, and filters take less time and memory. If you
+  match on `ImageCacheError::Usvg` with `usvg` as a dependency of your own, update that to 0.51 too.
+- `aria_reads_text` on an element lets a screen reader read the plain strings inside it, such as
+  `div().child("Hello")`. They were silent, because a string has no accessibility node of its own.
+  It's off by default. Text inside a control with a name is left out, so a button isn't read twice.
+- `aria_disabled` tells a screen reader that an element can't be used.
+- The macros find GPUI through the package `sitka-gpui`, the new name of our fork of GPUI Kit, before
+  `mhr-gpui-kit` and `gpui-kit`.
+- With `test-support`, a test can act as a screen reader. `Window::simulate_a11y_activation` turns
+  accessibility on, `Window::a11y_tree` returns the tree of the last frame, and
+  `Window::simulate_a11y_action` performs an action on one of its nodes.
+- On macOS, `KeyDownEvent::is_held` is true for a held arrow key, Escape, Backspace, or F key too. It
+  was false for every key that types no character.
+- A translucent underline or strikethrough has the opacity it was given. On Linux and on the web, the
+  opacity counted twice, so a line at 50% was drawn at 25%.
+- On Linux and on the web, `TextSystem::cap_height` and `TextSystem::x_height` were 0 for a font that
+  doesn't tell them, such as DejaVu Sans Mono. They're the heights of its "H" and "x" now, as in CSS.
+- An SVG takes at most as much memory as any other picture, with everything it needs while it's drawn.
+  One that would take more at its size is drawn smaller, at up to a fifth of it.
+  `SvgRenderer::parse_svg` returns an error for a document with more than a million elements or 256
+  levels, and `img` shows its fallback. An element counts once for each one that refers to it.
+- An `img` with both a width and a height keeps them. One with `size_full` was taller than its box if
+  the picture was, and so was one with a size in pixels.
+
 ## 0.2.1
 
 Published as `mhr-gpui`, `mhr-gpui-wgpu`, `mhr-gpui-linux`, `mhr-gpui-windows`,

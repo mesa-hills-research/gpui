@@ -388,6 +388,8 @@ struct ViewElementCacheKey {
     bounds: Bounds<Pixels>,
     content_mask: ContentMask<Pixels>,
     text_style: TextStyle,
+    /// Whether strings in the view get accessibility nodes.
+    reads_text: bool,
 }
 
 impl<V: View> Element for ViewElement<V> {
@@ -629,6 +631,7 @@ fn request_layout_measured_view(
                     bounds: Bounds::default(),
                     content_mask: window.content_mask(),
                     text_style: window.text_style(),
+                    reads_text: window.a11y.reads_text(),
                 },
                 accessed_entities,
                 measured: width.map(|width| MeasuredSize {
@@ -688,6 +691,7 @@ fn prepaint_view(
                             bounds,
                             content_mask: window.content_mask(),
                             text_style: window.text_style(),
+                            reads_text: window.a11y.reads_text(),
                         };
                         if let Some(measured) = &mut element_state.measured {
                             measured.height = bounds.size.height;
@@ -705,6 +709,7 @@ fn prepaint_view(
             |element_state, window| {
                 let content_mask = window.content_mask();
                 let text_style = window.text_style();
+                let reads_text = window.a11y.reads_text();
                 let frame_number = window.frame_number;
                 // A view that reused its measured height keeps it on redraw.
                 let measured = element_state
@@ -717,6 +722,7 @@ fn prepaint_view(
                     && element_state.cache_key.bounds == bounds
                     && element_state.cache_key.content_mask == content_mask
                     && element_state.cache_key.text_style == text_style
+                    && element_state.cache_key.reads_text == reads_text
                     && element_state.prepaint_frame + 1 == frame_number
                     && element_state.paint_frame + 1 == frame_number
                     && !window.dirty_views.contains(&entity_id)
@@ -757,6 +763,7 @@ fn prepaint_view(
                             bounds,
                             content_mask,
                             text_style,
+                            reads_text,
                         },
                         measured,
                     },

@@ -1,3 +1,4 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 use std::{
     slice,
     sync::{Arc, OnceLock},
@@ -98,6 +99,43 @@ struct DirectXGlobalElements {
     global_params_buffer: Option<ID3D11Buffer>,
     batch_params_buffer: Option<ID3D11Buffer>,
     sampler: Option<ID3D11SamplerState>,
+    rounded_clips: RoundedClipsBuffer,
+}
+
+/// The rounded clips of a frame, in the buffer that every pixel shader reads them from.
+struct RoundedClipsBuffer {
+    buffer: ID3D11Buffer,
+    capacity: usize,
+    view: Option<ID3D11ShaderResourceView>,
+}
+
+impl RoundedClipsBuffer {
+    fn new(device: &ID3D11Device, capacity: usize) -> Result<Self> {
+        let buffer = create_buffer(device, std::mem::size_of::<RoundedClip>(), capacity)?;
+        let view = create_buffer_view(device, &buffer)?;
+        Ok(Self {
+            buffer,
+            capacity,
+            view,
+        })
+    }
+
+    fn update(
+        &mut self,
+        device: &ID3D11Device,
+        device_context: &ID3D11DeviceContext,
+        clips: &[RoundedClip],
+    ) -> Result<()> {
+        if clips.is_empty() {
+            return Ok(());
+        }
+        if clips.len() > self.capacity {
+            *self = Self::new(device, clips.len().next_power_of_two())?;
+        }
+        update_buffer(device_context, &self.buffer, clips)?;
+        unsafe { device_context.PSSetShaderResources(2, Some(slice::from_ref(&self.view))) };
+        Ok(())
+    }
 }
 
 struct Annotation<'a>(&'a ID3DUserDefinedAnnotation);
@@ -528,6 +566,12 @@ impl DirectXRenderer {
 
     fn upload_scene_buffers(&mut self, scene: &Scene) -> Result<()> {
         let devices = self.devices.as_ref().context("devices missing")?;
+
+        self.globals.rounded_clips.update(
+            &devices.device,
+            &devices.device_context,
+            &scene.rounded_clips,
+        )?;
 
         if !scene.shadows.is_empty() {
             self.pipelines.shadow_pipeline.update_buffer(
@@ -1061,6 +1105,7 @@ impl DirectXGlobalElements {
             global_params_buffer,
             batch_params_buffer,
             sampler,
+            rounded_clips: RoundedClipsBuffer::new(device, 16)?,
         })
     }
 }

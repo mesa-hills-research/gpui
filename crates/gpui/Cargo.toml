@@ -58,6 +58,7 @@ criterion = { workspace = true, optional = true }
 ctor = { workspace = true }
 derive_more = { workspace = true }
 etagere = { workspace = true }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 futures = { workspace = true }
 futures-concurrency = { workspace = true }
 gpui_macros = { workspace = true }
@@ -87,6 +88,7 @@ schemars = { workspace = true }
 seahash = "4.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
+simplecss = "0.2.2"
 slotmap = { workspace = true }
 smallvec = { workspace = true }
 stacksafe = { workspace = true, optional = true }

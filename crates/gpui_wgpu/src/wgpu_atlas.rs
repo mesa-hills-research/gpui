@@ -1,3 +1,4 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 use anyhow::{Context as _, Result};
 use etagere::{BucketedAtlasAllocator, size2};
 use gpui::{
@@ -125,6 +126,10 @@ impl PlatformAtlas for WgpuAtlas {
 }
 
 impl AtlasBackend for WgpuAtlasTextures {
+    fn max_tile_side(&self) -> DevicePixels {
+        DevicePixels(self.max_texture_size as i32)
+    }
+
     fn insert(
         &mut self,
         kind: AtlasTextureKind,

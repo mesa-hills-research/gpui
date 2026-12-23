@@ -1,9 +1,20 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 // Storage-buffer instance transport. Concatenated after `shaders.wgsl` on backends
 // with storage buffer support; `shaders_webgl.wgsl` is the WebGL2 counterpart that
 // decodes the same records from a texture instead.
 //
 // All buffers share `@group(1) @binding(0)` because each pipeline binds only the
 // buffer its own entry points read.
+
+@group(0) @binding(2) var<storage, read> b_rounded_clips: array<RoundedClip>;
+
+fn rounded_clip_limit() -> u32 {
+    return arrayLength(&b_rounded_clips);
+}
+
+fn load_rounded_clip(index: u32) -> RoundedClip {
+    return b_rounded_clips[index];
+}
 
 @group(1) @binding(0) var<storage, read> b_quads: array<Quad>;
 @group(1) @binding(0) var<storage, read> b_shadows: array<Shadow>;

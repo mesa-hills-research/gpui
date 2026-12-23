@@ -49,7 +49,11 @@ type StackSafe<T> = stacksafe::StackSafe<T>;
 #[cfg(not(feature = "stacker"))]
 type StackSafe<T> = T;
 
+/// How far the pointer moves before a press becomes a drag, in logical pixels.
 const DRAG_THRESHOLD: f64 = 2.;
+/// The same on an element that can also be clicked. Hands move a little during a click, and a drag
+/// takes the click away.
+const CLICK_DRAG_THRESHOLD: f64 = 4.;
 const DEFAULT_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
 const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
 
@@ -634,6 +638,14 @@ impl Interactivity {
         });
     }
 
+    /// Sets how far the pointer moves before a press on this element becomes a drag, in logical
+    /// pixels. Letting go before that is a click. The default is 4 px if the element has a click
+    /// handler and 2 px if it doesn't.
+    /// The imperative API equivalent to [`StatefulInteractiveElement::drag_distance`].
+    pub fn drag_distance(&mut self, distance: Pixels) {
+        self.drag_distance = Some(distance);
+    }
+
     /// Registers a callback resolving a payload to offer the platform if a drag started by this
     /// element leaves the window. It is invoked at most once per drag gesture, when the pointer
     /// exits the viewport. Must be called after [`Self::on_drag`], with the same dragged value
@@ -780,6 +792,18 @@ pub trait InteractiveElement: Sized {
         self.interactivity().element_id = Some(id.into());
 
         Stateful { element: self }
+    }
+
+    /// Set whether a screen reader reads the plain text inside this element. It's off by default,
+    /// so `div().child("Hello")` is silent. Turn it on for a whole window or a part of it, and off
+    /// again for an element inside that describes its text itself.
+    ///
+    /// Each string and `StyledText` becomes a label under the nearest element with a role. Text
+    /// inside a button, a heading, or another control that has a name or a value already is left
+    /// out, because a screen reader reads the name instead.
+    fn aria_reads_text(mut self, reads_text: bool) -> Self {
+        self.interactivity().aria.reads_text = Some(reads_text);
+        self
     }
 
     /// Track the focus state of the given focus handle on this element.
@@ -1396,6 +1420,13 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Set the disabled state for this element. A screen reader still finds it and says that it
+    /// can't be used.
+    fn aria_disabled(mut self, disabled: bool) -> Self {
+        self.interactivity().aria.disabled = disabled;
+        self
+    }
+
     /// Set the expanded state for this element.
     fn aria_expanded(mut self, expanded: bool) -> Self {
         self.interactivity().aria.expanded = Some(expanded);
@@ -1628,6 +1659,18 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         W: 'static + Render,
     {
         self.interactivity().on_drag(value, constructor);
+        self
+    }
+
+    /// Sets how far the pointer moves before a press on this element becomes a drag, in logical
+    /// pixels. Letting go before that is a click. The default is 4 px if the element has a click
+    /// handler and 2 px if it doesn't.
+    /// The fluent API equivalent to [`Interactivity::drag_distance`].
+    fn drag_distance(mut self, distance: Pixels) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().drag_distance(distance);
         self
     }
 
@@ -2109,6 +2152,8 @@ pub(crate) struct AriaProperties {
     pub(crate) description: Option<SharedString>,
     pub(crate) keyshortcuts: Option<SharedString>,
     pub(crate) selected: Option<bool>,
+    pub(crate) disabled: bool,
+    pub(crate) reads_text: Option<bool>,
     pub(crate) expanded: Option<bool>,
     pub(crate) toggled: Option<accesskit::Toggled>,
     pub(crate) numeric_value: Option<f64>,
@@ -2180,6 +2225,9 @@ pub struct Interactivity {
     pub(crate) click_listeners: Vec<ClickListener>,
     pub(crate) aux_click_listeners: Vec<ClickListener>,
     pub(crate) drag_listener: Option<DragListener>,
+    /// How far the pointer moves before a press on the element becomes a drag, if it has a distance
+    /// of its own.
+    pub drag_distance: Option<Pixels>,
     pub(crate) hover_listener: Option<Box<dyn Fn(&bool, &mut Window, &mut App)>>,
     pub(crate) hover_listener_mode: HoverListenerMode,
     pub(crate) tooltip_builder: Option<TooltipBuilder>,
@@ -2395,7 +2443,9 @@ impl Interactivity {
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
+                            let reads_text = window.a11y.replace_reads_text(self.aria.reads_text);
                             let result = f(&style, scroll_offset, hitbox, window, cx);
+                            window.a11y.replace_reads_text(Some(reads_text));
                             (result, element_state)
                         },
                     )
@@ -2544,6 +2594,7 @@ impl Interactivity {
                 window.with_element_opacity(style.opacity, |window| {
                     style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
                         window.with_text_style(style.text_style().cloned(), |window| {
+                            let clips_corners = window.push_overflow_corners(&style, bounds);
                             window.with_content_mask(
                                 style.overflow_mask(bounds, window.rem_size()),
                                 |window| {
@@ -2629,6 +2680,9 @@ impl Interactivity {
                                     })
                                 },
                             );
+                            if clips_corners {
+                                window.pop_rounded_clip();
+                            }
                         });
                     });
                 });
@@ -2968,6 +3022,14 @@ impl Interactivity {
                     }
                 });
 
+                let drag_threshold = match self.drag_distance {
+                    // A negative distance and NaN count as 0.
+                    Some(distance) => f64::from(distance).max(0.),
+                    None if click_listeners.is_empty() && aux_click_listeners.is_empty() => {
+                        DRAG_THRESHOLD
+                    }
+                    None => CLICK_DRAG_THRESHOLD,
+                };
                 window.on_mouse_event({
                     let pending_mouse_down = pending_mouse_down.clone();
                     let hitbox = hitbox.clone();
@@ -2979,7 +3041,7 @@ impl Interactivity {
                         let mut pending_mouse_down = pending_mouse_down.borrow_mut();
                         if let Some(mouse_down) = pending_mouse_down.clone()
                             && !cx.has_active_drag()
-                            && (event.position - mouse_down.position).magnitude() > DRAG_THRESHOLD
+                            && (event.position - mouse_down.position).magnitude() > drag_threshold
                             && let Some(listener) = drag_listener.take()
                             && mouse_down.button == MouseButton::Left
                         {
@@ -3542,6 +3604,9 @@ impl Interactivity {
         }
         if let Some(selected) = self.aria.selected {
             node.set_selected(selected);
+        }
+        if self.aria.disabled {
+            node.set_disabled();
         }
         if let Some(expanded) = self.aria.expanded {
             node.set_expanded(expanded);
@@ -4442,7 +4507,7 @@ impl ScrollHandle {
 mod tests {
     use super::*;
     use crate::{
-        AnyWindowHandle, AppContext as _, Context, GestureTuning, InputEvent, Keystroke,
+        AnyWindowHandle, AppContext as _, Context, GestureTuning, InputEvent, Keystroke, Modifiers,
         MouseMoveEvent, TestAppContext, TouchEvent, TouchId, canvas, util::FluentBuilder as _,
     };
     use std::{cell::Cell, rc::Weak};
@@ -4544,6 +4609,61 @@ mod tests {
         assert_eq!(render_count.get(), initial_render_count + 2);
         assert_eq!(anonymous_paint_count.get(), 1);
         assert_eq!(stateful_width.get(), px(10.));
+    }
+
+    struct DraggableButton {
+        /// `None` for something that can only be dragged, such as a divider.
+        clicks: Option<Rc<Cell<usize>>>,
+        distance: Option<Pixels>,
+    }
+
+    impl Render for DraggableButton {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("row")
+                .size(px(100.))
+                .when_some(self.clicks.clone(), |this, clicks| {
+                    this.on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                })
+                .on_drag((), |_, _, _, cx| cx.new(|_| crate::Empty))
+                .when_some(self.distance, |this, distance| this.drag_distance(distance))
+        }
+    }
+
+    /// A hand moves the mouse a little during a click. That's still a click on something that can
+    /// be dragged.
+    #[gpui::test]
+    fn a_click_on_something_draggable_may_move_a_little(cx: &mut TestAppContext) {
+        let own = |distance| Some(px(distance));
+        for (to, can_be_clicked, distance, is_click) in [
+            (point(px(24.), px(20.)), true, None, true),
+            (point(px(17.), px(22.)), true, None, true),
+            (point(px(25.), px(20.)), true, None, false),
+            (point(px(23.), px(23.)), true, None, false),
+            // Without a click to lose, a drag starts sooner.
+            (point(px(23.), px(20.)), false, None, false),
+            // An element's own distance.
+            (point(px(30.), px(20.)), true, own(10.), true),
+            (point(px(31.), px(20.)), true, own(10.), false),
+            (point(px(23.), px(20.)), true, own(2.), false),
+            (point(px(21.), px(20.)), true, own(0.), false),
+            (point(px(21.), px(20.)), true, own(f32::NAN), false),
+            (point(px(20.), px(20.)), true, own(-5.), true),
+        ] {
+            let clicks = Rc::new(Cell::new(0));
+            let (_, cx) = cx.add_window_view({
+                let clicks = can_be_clicked.then(|| clicks.clone());
+                move |_, _| DraggableButton { clicks, distance }
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let from = point(px(20.), px(20.));
+            cx.simulate_mouse_move(from, None, Modifiers::default());
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            assert_eq!(cx.update(|_, cx| cx.has_active_drag()), !is_click, "{to:?}");
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            assert_eq!(clicks.get(), usize::from(is_click), "{to:?}");
+        }
     }
 
     struct HoverListenerLayoutTestView {

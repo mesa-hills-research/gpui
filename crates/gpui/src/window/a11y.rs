@@ -1,3 +1,4 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 //! Accessibility support, provided by [AccessKit][accesskit].
 //!
 //! There are user-facing guide-level docs [here](crate::_accessibility).
@@ -158,8 +159,18 @@ struct PreviousFrame {
     focus_ids: FxHashMap<NodeId, FocusId>,
     node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
     action_listeners: Vec<A11yListener>,
+    texts: Vec<PlainText>,
     #[cfg(debug_assertions)]
     node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
+}
+
+/// A string that was given a node by [`A11y::push_text`].
+#[derive(Clone, Copy)]
+struct PlainText {
+    /// The index of its node in [`A11yNodeBuilder::all_nodes`].
+    index: usize,
+    /// The node it's in and the view that drew it. Their texts are numbered together.
+    place: (NodeId, EntityId),
 }
 
 /// Per-window accessibility state.
@@ -194,6 +205,13 @@ pub(crate) struct A11y {
     /// Listeners in registration order during paint. [`Window::paint_index`]
     /// records a position in this list.
     pub(crate) action_listeners: Vec<A11yListener>,
+    /// Whether the strings of the elements being prepainted get a node. See
+    /// [`InteractiveElement::aria_reads_text`].
+    reads_text: bool,
+    /// The strings that got a node in this frame, in order.
+    texts: Vec<PlainText>,
+    /// The number of strings with a node in each place.
+    text_counts: FxHashMap<(NodeId, EntityId), usize>,
     /// The frame number for this state if accessibility was active.
     recorded_frame: Option<u64>,
     /// Accessibility state for cached views to reuse from the previous frame.
@@ -226,6 +244,9 @@ impl A11y {
             focus_ids: FxHashMap::default(),
             node_bounds: FxHashMap::default(),
             action_listeners: Vec::new(),
+            reads_text: false,
+            texts: Vec::new(),
+            text_counts: FxHashMap::default(),
             recorded_frame: None,
             previous: PreviousFrame::default(),
             window_title,
@@ -334,10 +355,50 @@ impl A11y {
             focus_ids: std::mem::take(&mut self.focus_ids),
             node_bounds: std::mem::take(&mut self.node_bounds),
             action_listeners: std::mem::take(&mut self.action_listeners),
+            texts: std::mem::take(&mut self.texts),
             #[cfg(debug_assertions)]
             node_info: std::mem::take(&mut self.nodes.node_info),
         };
         self.nodes.begin_frame(self.window_title.as_ref());
+        self.reads_text = false;
+        self.text_counts.clear();
+    }
+
+    /// Sets whether strings get a node from here on, unless `reads_text` is `None`. Returns the
+    /// setting before, to go back to once the element's children are prepainted.
+    pub(crate) fn replace_reads_text(&mut self, reads_text: Option<bool>) -> bool {
+        let before = self.reads_text;
+        self.reads_text = reads_text.unwrap_or(before);
+        before
+    }
+
+    /// Returns whether a string prepainted now gets a node.
+    pub(crate) fn reads_text(&self) -> bool {
+        self.is_active() && self.reads_text && self.nodes.named_depth.is_none()
+    }
+
+    /// Adds a node for a string that `view` draws inside the node being built. Its ID comes from
+    /// its number among those, so it stays the same when the text changes.
+    pub(crate) fn push_text(&mut self, view: EntityId, text: &str, bounds: accesskit::Rect) {
+        let Some(parent) = self.nodes.ids_stack.last().copied() else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let place = (parent, view);
+        let number = self.text_counts.entry(place).or_default();
+        let mut hasher = std::hash::DefaultHasher::default();
+        ("plain text", parent.0, view, *number).hash(&mut hasher);
+        *number += 1;
+
+        let mut node = accesskit::Node::new(accesskit::Role::Label);
+        node.set_value(text);
+        node.set_bounds(bounds);
+        let index = self.nodes.all_nodes.len();
+        if self.nodes.push_leaf(NodeId(hasher.finish()), node) {
+            self.texts.push(PlainText { index, place });
+        }
     }
 
     /// Returns whether frame `frame_number` can reuse cached views from the
@@ -389,6 +450,20 @@ impl A11y {
             );
             return;
         };
+        // Its strings keep their numbers, so later ones in the same place go on after them.
+        let first_text = previous
+            .texts
+            .partition_point(|text| text.index < range.start);
+        for text in &previous.texts[first_text..] {
+            if text.index >= range.end {
+                break;
+            }
+            *self.text_counts.entry(text.place).or_default() += 1;
+            self.texts.push(PlainText {
+                index: text.index - range.start + self.nodes.all_nodes.len(),
+                place: text.place,
+            });
+        }
         // A view draws whole subtrees, so its top nodes are its shallowest.
         let top = depths.iter().copied().min().unwrap_or_default();
         let new_top = self.nodes.ids_stack.len();
@@ -473,6 +548,11 @@ impl A11y {
         }
         self.nodes.all_nodes.truncate(index);
         self.nodes.depths.truncate(index);
+        while let Some(text) = self.texts.pop_if(|text| text.index >= index) {
+            if let Some(number) = self.text_counts.get_mut(&text.place) {
+                *number -= 1;
+            }
+        }
     }
 
     /// Moves the listeners in `range` from the previous frame into this one
@@ -540,15 +620,15 @@ impl A11y {
     }
 
     /// Requests accessibility as the platform's activation callback would.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn activate_for_test(&self) {
         self.active_flag.store(true, Ordering::SeqCst);
     }
 
     /// The tree the last frame sent to the platform adapter.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn last_tree_for_test(&self) -> Option<&TreeUpdate> {
-        self.debug.last_tree_update()
+        self.debug.last_tree_update().filter(|_| self.is_active())
     }
 }
 
@@ -621,6 +701,58 @@ impl<'a> A11ySubtreeBuilder<'a> {
     }
 }
 
+/// Returns whether a screen reader reads the name or value of a node with this role instead of
+/// what's inside it. A dialog or a list has a name too, and its contents are read as well.
+fn replaces_its_contents(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::Cell
+            | Role::CheckBox
+            | Role::ColorWell
+            | Role::ColumnHeader
+            | Role::ComboBox
+            | Role::DateInput
+            | Role::DateTimeInput
+            | Role::DefaultButton
+            | Role::DisclosureTriangle
+            | Role::EditableComboBox
+            | Role::EmailInput
+            | Role::GridCell
+            | Role::Heading
+            | Role::Image
+            | Role::Label
+            | Role::Link
+            | Role::ListBoxOption
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::MenuListOption
+            | Role::Meter
+            | Role::MonthInput
+            | Role::MultilineTextInput
+            | Role::NumberInput
+            | Role::Paragraph
+            | Role::PasswordInput
+            | Role::PhoneNumberInput
+            | Role::ProgressIndicator
+            | Role::RadioButton
+            | Role::RowHeader
+            | Role::SearchInput
+            | Role::Slider
+            | Role::SpinButton
+            | Role::Switch
+            | Role::Tab
+            | Role::TextInput
+            | Role::TextRun
+            | Role::TimeInput
+            | Role::Tooltip
+            | Role::TreeItem
+            | Role::UrlInput
+            | Role::WeekInput
+    )
+}
+
 pub(crate) struct A11yNodeBuilder {
     ids_stack: SmallVec<[NodeId; 16]>,
     nodes_stack: SmallVec<[accesskit::Node; 16]>,
@@ -631,6 +763,9 @@ pub(crate) struct A11yNodeBuilder {
     /// root.
     depths: Vec<usize>,
     seen_ids: FxHashSet<NodeId>,
+    /// The number of nodes around the outermost one being built whose name or value stands for
+    /// what's inside it.
+    named_depth: Option<usize>,
     /// The node that GPUI considers focused. Note that this may be different to
     /// what is reported to accesskit - see [`Self::active_descendant`]
     focus: Option<NodeId>,
@@ -651,6 +786,7 @@ impl A11yNodeBuilder {
             all_nodes: Vec::new(),
             depths: Vec::new(),
             seen_ids: FxHashSet::default(),
+            named_depth: None,
             focus: None,
             active_descendant: None,
             #[cfg(debug_assertions)]
@@ -691,6 +827,12 @@ impl A11yNodeBuilder {
         if let Some(parent) = self.nodes_stack.last_mut() {
             parent.push_child(id);
         }
+        if self.named_depth.is_none()
+            && replaces_its_contents(node.role())
+            && (node.label().is_some() || node.value().is_some())
+        {
+            self.named_depth = Some(self.ids_stack.len());
+        }
         self.ids_stack.push(id);
         self.nodes_stack.push(node);
         true
@@ -727,6 +869,9 @@ impl A11yNodeBuilder {
             self.depths.push(self.ids_stack.len());
             self.all_nodes.push((id, node));
         }
+        if self.named_depth == Some(self.ids_stack.len()) {
+            self.named_depth = None;
+        }
     }
 
     /// Push the root node to start a new frame.
@@ -736,6 +881,7 @@ impl A11yNodeBuilder {
         self.ids_stack.clear();
         self.nodes_stack.clear();
         self.seen_ids.clear();
+        self.named_depth = None;
         #[cfg(debug_assertions)]
         self.node_info.clear();
         let mut root_node = accesskit::Node::new(accesskit::Role::Window);

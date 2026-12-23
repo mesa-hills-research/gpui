@@ -1,3 +1,4 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 use crate::{
     self as gpui, AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle,
     DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle,
@@ -58,6 +59,17 @@ pub trait Styled: Sized {
     /// [Docs](https://tailwindcss.com/docs/display)
     fn hidden(mut self) -> Self {
         self.style().display = Some(Display::None);
+        self
+    }
+
+    /// Clips children to the element's rounded corners too. `overflow_hidden` and `overflow_scroll`
+    /// alone clip them to a rectangle, so a child that reaches a corner covers it.
+    ///
+    /// Needs `overflow_hidden` or `overflow_scroll` on both axes. Children are clipped to the inner
+    /// edge of the border, whatever they paint. The element's own background, border, and shadow
+    /// stay as they are.
+    fn clip_rounded(mut self) -> Self {
+        self.style().clip_rounded = Some(true);
         self
     }
 

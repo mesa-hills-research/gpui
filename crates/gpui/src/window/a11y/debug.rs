@@ -91,7 +91,7 @@ impl A11yDebug {
         });
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn last_tree_update(&self) -> Option<&TreeUpdate> {
         self.last_tree_update.as_ref()
     }

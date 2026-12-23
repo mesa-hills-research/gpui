@@ -8,7 +8,7 @@ use crate::profiler;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
     AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
-    Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
+    Capslock, ClipId, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
     Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
@@ -980,6 +980,7 @@ pub(crate) struct DeferredDraw {
     element_id_stack: SmallVec<[ElementId; 32]>,
     text_style_stack: Vec<TextStyleRefinement>,
     content_mask: Option<ContentMask<Pixels>>,
+    reads_text: bool,
     rem_size: Pixels,
     element: Option<AnyElement>,
     absolute_offset: Point<Pixels>,
@@ -1376,6 +1377,26 @@ enum InputModality {
     Mouse,
     Keyboard,
     Touch,
+}
+
+/// Returns the radius of a drop shadow's corner, for an element with a corner of `radius`. The
+/// shadow of a sharp corner is sharp. A radius less than the spread grows by less than that, as CSS
+/// Backgrounds 3 says, so that the shadow of a nearly sharp corner isn't round all of a sudden.
+fn spread_radius(radius: Pixels, spread: Pixels) -> Pixels {
+    if spread <= Pixels::ZERO || radius >= spread {
+        if radius == Pixels::ZERO {
+            return radius;
+        }
+        return (radius + spread).max(Pixels::ZERO);
+    }
+    radius + spread * (1. - (1. - radius / spread).powi(3))
+}
+
+/// Returns whether `event` is the repeat of a key that's held down.
+fn is_held(event: &dyn Any) -> bool {
+    event
+        .downcast_ref::<KeyDownEvent>()
+        .is_some_and(|event| event.is_held)
 }
 
 /// See [`Window::throttled_animation_frames`]: by the interval in nanoseconds
@@ -2798,6 +2819,7 @@ impl Window {
     pub(crate) fn dispatch_keystroke_observers(
         &mut self,
         keystroke: &Keystroke,
+        is_held: bool,
         input_preference: InputPreference,
         action: Option<&dyn Action>,
         context_stack: Vec<KeyContext>,
@@ -2807,6 +2829,7 @@ impl Window {
             (callback)(
                 &KeystrokeEvent {
                     keystroke: keystroke.clone(),
+                    is_held,
                     input_preference,
                     action: action.map(|action| action.boxed_clone()),
                     context_stack: context_stack.clone(),
@@ -2820,6 +2843,7 @@ impl Window {
     pub(crate) fn dispatch_keystroke_interceptors(
         &mut self,
         keystroke: &Keystroke,
+        is_held: bool,
         input_preference: InputPreference,
         context_stack: Vec<KeyContext>,
         cx: &mut App,
@@ -2830,6 +2854,7 @@ impl Window {
                 (callback)(
                     &KeystrokeEvent {
                         keystroke: keystroke.clone(),
+                        is_held,
                         input_preference,
                         action: None,
                         context_stack: context_stack.clone(),
@@ -3491,7 +3516,7 @@ impl Window {
     fn underline(&self, origin: Point<Pixels>, width: Pixels, style: &UnderlineStyle) -> Underline {
         Underline {
             order: 0,
-            pad: 0,
+            clip: ClipId::NONE,
             bounds: self.underline_bounds(origin, width, style),
             content_mask: self.snapped_content_mask(),
             color: style
@@ -4106,6 +4131,7 @@ impl Window {
                         .clone_from(&deferred_draw.element_id_stack);
                     self.text_style_stack
                         .clone_from(&deferred_draw.text_style_stack);
+                    self.a11y.replace_reads_text(Some(deferred_draw.reads_text));
                     (
                         deferred_draw.element.take(),
                         deferred_draw.parent_node,
@@ -4137,6 +4163,7 @@ impl Window {
 
             self.element_id_stack.clear();
             self.text_style_stack.clear();
+            self.a11y.replace_reads_text(Some(false));
             round_start = round_end;
         }
     }
@@ -4244,6 +4271,7 @@ impl Window {
                     element_id_stack: deferred_draw.element_id_stack.clone(),
                     text_style_stack: deferred_draw.text_style_stack.clone(),
                     content_mask: deferred_draw.content_mask,
+                    reads_text: deferred_draw.reads_text,
                     rem_size: deferred_draw.rem_size,
                     priority: deferred_draw.priority,
                     element: None,
@@ -4538,6 +4566,60 @@ impl Window {
         } else {
             f(self)
         }
+    }
+
+    /// Invokes the given function with a content mask that has round corners. Everything painted
+    /// inside is clipped to them as well as to the masks around it, whatever kind it is. Hitboxes
+    /// are clipped to `bounds` without the corners. This method should only be called during
+    /// element drawing.
+    pub fn with_rounded_content_mask<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let clips = self.push_rounded_clip(bounds, corner_radii);
+        let result = self.with_content_mask(Some(ContentMask { bounds }), f);
+        if clips {
+            self.pop_rounded_clip();
+        }
+        result
+    }
+
+    /// Clips what's painted until [`Self::pop_rounded_clip`] to the corners of an element with
+    /// `clip_rounded`. Returns false, without anything to pop, for any other element.
+    pub(crate) fn push_overflow_corners(&mut self, style: &Style, bounds: Bounds<Pixels>) -> bool {
+        let rem_size = self.rem_size();
+        style
+            .overflow_corner_radii(bounds, rem_size)
+            .zip(style.overflow_mask(bounds, rem_size))
+            .is_some_and(|(corner_radii, mask)| self.push_rounded_clip(mask.bounds, corner_radii))
+    }
+
+    /// Clips what's painted until [`Self::pop_rounded_clip`] to round corners. Returns false,
+    /// without anything to pop, if there are none or if nothing is being painted.
+    pub(crate) fn push_rounded_clip(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+    ) -> bool {
+        let corner_radii = corner_radii.clamp_radii_for_quad_size(bounds.size);
+        if corner_radii == Corners::default()
+            || self.invalidator.inner.borrow().draw_phase != DrawPhase::Paint
+        {
+            return false;
+        }
+        // Snapped as a quad's bounds are, so that the clip follows the edge of a background.
+        let bounds = self.snap_bounds(bounds);
+        let corner_radii = corner_radii.scale(self.scale_factor());
+        self.next_frame
+            .scene
+            .push_rounded_clip(bounds, corner_radii);
+        true
+    }
+
+    pub(crate) fn pop_rounded_clip(&mut self) {
+        self.next_frame.scene.pop_rounded_clip();
     }
 
     /// Updates the global element offset relative to the current offset. This is used to implement
@@ -4880,6 +4962,7 @@ impl Window {
             element_id_stack: self.element_id_stack.clone(),
             text_style_stack: self.text_style_stack.clone(),
             content_mask,
+            reads_text: self.a11y.replace_reads_text(None),
             rem_size: self.rem_size(),
             priority,
             element: Some(element),
@@ -4925,18 +5008,37 @@ impl Window {
         corner_radii: Corners<Pixels>,
         shadows: &[BoxShadow],
     ) {
+        self.paint_drop_shadows_of(bounds, corner_radii, shadows, true);
+    }
+
+    /// Paints drop shadows. With `covered`, the element is painted over them and hides them.
+    /// Otherwise they're left out under it, as in CSS, so they don't show through.
+    pub(crate) fn paint_drop_shadows_of(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        shadows: &[BoxShadow],
+        covered: bool,
+    ) {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
-        let element_bounds = self.cover_bounds(bounds);
+        // Snapped as the element's background is, so that the shadow starts at its edge.
+        let element_bounds = self.snap_bounds(bounds);
         let element_corner_radii = corner_radii.scale(scale_factor);
         for shadow in shadows {
             if shadow.inset {
                 continue;
             }
             let shadow_bounds = (bounds + shadow.offset).dilate(shadow.spread_radius);
+            if shadow_bounds.is_empty() {
+                continue;
+            }
+            let corner_radii = corner_radii
+                .map(|radius| spread_radius(*radius, shadow.spread_radius))
+                .clamp_radii_for_quad_size(shadow_bounds.size);
             self.next_frame.scene.insert_primitive(Shadow {
                 order: 0,
                 blur_radius: shadow.blur_radius.scale(scale_factor),
@@ -4946,8 +5048,8 @@ impl Window {
                 color: shadow.color.opacity(opacity),
                 element_bounds,
                 element_corner_radii,
-                inset: 0,
-                pad: 0,
+                inset: if covered { 0 } else { 2 },
+                clip: ClipId::NONE,
             });
         }
     }
@@ -4992,9 +5094,47 @@ impl Window {
                 element_bounds,
                 element_corner_radii,
                 inset: 1,
-                pad: 0,
+                clip: ClipId::NONE,
             });
         }
+    }
+
+    /// Paints the background of an element whose border is painted over it later.
+    ///
+    /// Both have the same edge. Where that covers part of a pixel, the background shows through the
+    /// part that the border leaves. So under an opaque border the background ends a little earlier.
+    pub(crate) fn paint_background(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        background: Background,
+        border_widths: Edges<Pixels>,
+    ) {
+        self.invalidator.debug_assert_paint();
+        // A whole device pixel is enough. A border of one leaves half of that.
+        let insets = self
+            .snap_border_widths(border_widths)
+            .map(|width| ScaledPixels((width.0 / 2.).min(1.)));
+        let bounds = self.snap_bounds(bounds);
+        let corner_radii = corner_radii.scale(self.scale_factor());
+        let inner = |radius: ScaledPixels, beside: ScaledPixels, above: ScaledPixels| {
+            (radius - beside.max(above)).max(ScaledPixels(0.))
+        };
+        self.next_frame.scene.insert_primitive(Quad {
+            bounds: Bounds::from_corners(
+                bounds.origin + point(insets.left, insets.top),
+                bounds.bottom_right() - point(insets.right, insets.bottom),
+            ),
+            content_mask: self.snapped_content_mask(),
+            background: background.opacity(self.element_opacity()),
+            corner_radii: Corners {
+                top_left: inner(corner_radii.top_left, insets.left, insets.top),
+                top_right: inner(corner_radii.top_right, insets.right, insets.top),
+                bottom_right: inner(corner_radii.bottom_right, insets.right, insets.bottom),
+                bottom_left: inner(corner_radii.bottom_left, insets.left, insets.bottom),
+            },
+            ..Default::default()
+        });
     }
 
     fn largest_border_interior(quad: &Quad) -> Bounds<ScaledPixels> {
@@ -5165,7 +5305,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(Underline {
             order: 0,
-            pad: 0,
+            clip: ClipId::NONE,
             bounds,
             content_mask: self.snapped_content_mask(),
             thickness: self.snap_stroke(style.thickness),
@@ -5238,7 +5378,7 @@ impl Window {
             if subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {
                     order: 0,
-                    pad: 0,
+                    clip: ClipId::NONE,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -5248,7 +5388,7 @@ impl Window {
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
                     order: 0,
-                    pad: 0,
+                    clip: ClipId::NONE,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -5329,7 +5469,7 @@ impl Window {
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
                 order: 0,
-                pad: 0,
+                clip: ClipId::NONE,
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -5399,7 +5539,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(MonochromeSprite {
             order: 0,
-            pad: 0,
+            clip: ClipId::NONE,
             bounds: final_bounds,
             content_mask,
             color: color.opacity(element_opacity),
@@ -5505,7 +5645,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            clip: ClipId::NONE,
             grayscale: grayscale.into(),
             bounds: visible_bounds_snapped,
             content_mask,
@@ -5529,6 +5669,7 @@ impl Window {
         let content_mask = self.snapped_content_mask();
         self.next_frame.scene.insert_primitive(PaintSurface {
             order: 0,
+            clip: ClipId::NONE,
             bounds,
             content_mask,
             image_buffer,
@@ -6441,10 +6582,12 @@ impl Window {
         };
 
         let input_preference = self.input_preference(event, cx);
+        let is_held = is_held(event);
 
         cx.propagate_event = true;
         self.dispatch_keystroke_interceptors(
             &keystroke,
+            is_held,
             input_preference,
             self.context_stack(),
             cx,
@@ -6523,6 +6666,7 @@ impl Window {
                 if !cx.propagate_event {
                     self.dispatch_keystroke_observers(
                         &keystroke,
+                        is_held,
                         input_preference,
                         Some(binding.action.as_ref()),
                         match_result.context_stack,
@@ -6603,7 +6747,14 @@ impl Window {
         }
 
         if let Some(keystroke) = recognized_keystroke {
-            self.dispatch_keystroke_observers(keystroke, input_preference, None, context_stack, cx);
+            self.dispatch_keystroke_observers(
+                keystroke,
+                is_held(event),
+                input_preference,
+                None,
+                context_stack,
+                cx,
+            );
         }
     }
 
@@ -6807,6 +6958,7 @@ impl Window {
                 if !cx.propagate_event {
                     self.dispatch_keystroke_observers(
                         &replay.keystroke,
+                        event.is_held,
                         InputPreference::KeyBindings,
                         Some(binding.action.as_ref()),
                         Vec::default(),
@@ -7381,6 +7533,23 @@ impl Window {
         self.a11y.debug_tree_json()
     }
 
+    /// Adds an accessibility node for a string without one of its own, if the element around it
+    /// asked for that with [`InteractiveElement::aria_reads_text`].
+    pub(crate) fn read_text(&mut self, text: &str, bounds: Bounds<Pixels>) {
+        if !self.a11y.reads_text() {
+            return;
+        }
+        let scale_factor = self.scale_factor();
+        let edge = |edge: Pixels| (edge.0 * scale_factor) as f64;
+        let bounds = accesskit::Rect {
+            x0: edge(bounds.left()),
+            y0: edge(bounds.top()),
+            x1: edge(bounds.right()),
+            y1: edge(bounds.bottom()),
+        };
+        self.a11y.push_text(self.current_view(), text, bounds);
+    }
+
     /// Register a listener for an accessibility action on a specific node.
     /// The listener will be called when a screen reader requests the given
     /// action on the node identified by `node_id`.
@@ -7669,6 +7838,31 @@ impl Window {
             pressed_button: None,
         });
         let _ = self.dispatch_event(event, cx);
+    }
+
+    /// For testing: turn accessibility on, as the platform does when a screen reader connects.
+    /// The window draws again, and [`Self::a11y_tree`] returns the tree of that frame. Does
+    /// nothing in an app created with [`crate::Application::new_inaccessible`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_a11y_activation(&mut self) {
+        if self.a11y.is_enabled() {
+            self.a11y.activate_for_test();
+            self.refresh();
+        }
+    }
+
+    /// For testing: return the accessibility tree that the last frame sent to the platform, or
+    /// `None` if accessibility is off.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn a11y_tree(&self) -> Option<accesskit::TreeUpdate> {
+        self.a11y.last_tree_for_test().cloned()
+    }
+
+    /// For testing: perform an action on a node of [`Self::a11y_tree`], as the platform does when
+    /// a screen reader asks for it.
+    #[cfg(all(any(test, feature = "test-support"), not(target_family = "wasm")))]
+    pub fn simulate_a11y_action(&mut self, request: accesskit::ActionRequest, cx: &mut App) {
+        self.handle_a11y_action(request, cx);
     }
 
     #[inline(never)]
@@ -9879,7 +10073,7 @@ mod tests {
         assert_eq!(actual.thickness, expected.thickness);
         assert_eq!(actual.wavy, expected.wavy);
         assert_eq!(actual.color, expected.color);
-        assert_eq!(actual.pad, expected.pad);
+        assert_eq!(actual.clip, expected.clip);
     }
 
     fn underline_device_columns(underlines: &[Underline]) -> Vec<i32> {

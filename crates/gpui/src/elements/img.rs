@@ -1,24 +1,21 @@
 // Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 use crate::{
-    AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
-    Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
-    Interactivity, IntoElement, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource,
-    SharedString, SharedUri, StyleRefinement, Styled, Task, Window, decode_static_image,
-    decode_static_image_from_decoder, px,
+    AnyElement, AnyImageCache, App, Asset, AssetLogger, AvailableSpace, Bounds, DefiniteLength,
+    Element, ElementId, Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId,
+    InteractiveElement, Interactivity, IntoElement, LayoutId, Length, ObjectFit, Pixels,
+    RenderImage, Resource, SharedString, SharedUri, StyleRefinement, Styled, Task, Window,
+    image_decoder::{self, DecodeError},
+    px, size,
 };
 use anyhow::Result;
 
 use futures::Future;
 use gpui_util::ResultExt;
-use image::{
-    AnimationDecoder, ImageError, ImageFormat, Rgba,
-    codecs::{gif::GifDecoder, webp::WebPDecoder},
-};
+use image::ImageError;
 use scheduler::Instant;
-use smallvec::SmallVec;
 use std::{
     fs,
-    io::{self, Cursor},
+    io::{self, Read as _},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     str::FromStr,
@@ -305,6 +302,7 @@ impl Element for Img {
                 cx,
                 |mut style, window, cx| {
                     let mut replacement_id = None;
+                    let mut own_ratio = None;
 
                     match self.source.use_data(
                         self.image_cache
@@ -349,7 +347,14 @@ impl Element for Img {
                             let image_size = data.render_size(frame_index);
 
                             if style.aspect_ratio.is_none() {
-                                style.aspect_ratio = Some(image_size.width / image_size.height);
+                                let ratio = image_size.width / image_size.height;
+                                if style.size.width == Length::Auto
+                                    || style.size.height == Length::Auto
+                                {
+                                    style.aspect_ratio = Some(ratio);
+                                } else {
+                                    own_ratio = Some(ratio);
+                                }
                             }
 
                             if let Length::Auto = style.size.width {
@@ -427,7 +432,23 @@ impl Element for Img {
                         }
                     }
 
-                    window.request_layout(style, replacement_id, cx)
+                    match own_ratio {
+                        // Taffy makes an element with a ratio at least as tall as its width asks
+                        // for, even if it has a height. So the ratio only sets the height if
+                        // that's a part of something without one.
+                        Some(ratio) => window.request_measured_layout(
+                            style,
+                            move |known_size, available_space, _, _| {
+                                let width = match (known_size.width, available_space.width) {
+                                    (Some(width), _) => width,
+                                    (None, AvailableSpace::Definite(width)) => width,
+                                    _ => Pixels::ZERO,
+                                };
+                                size(width, known_size.height.unwrap_or(width / ratio))
+                            },
+                        ),
+                        None => window.request_layout(style, replacement_id, cx),
+                    }
                 },
             );
 
@@ -634,9 +655,18 @@ impl Asset for ImageAssetLoader {
         // let scale_factor = cx.scale_factor();
         let svg_renderer = cx.svg_renderer();
         let asset_source = cx.asset_source().clone();
+        let max_bytes = svg_renderer.max_image_bytes();
+        // A file is hardly ever larger than its decoded picture, apart from metadata.
+        let max_file_bytes = (max_bytes as u64).saturating_add(64 * 1024 * 1024);
         async move {
             let bytes = match source.clone() {
-                Resource::Path(uri) => fs::read(uri.as_ref())?,
+                Resource::Path(path) => {
+                    let mut bytes = Vec::new();
+                    fs::File::open(path.as_ref())?
+                        .take(max_file_bytes.saturating_add(1))
+                        .read_to_end(&mut bytes)?;
+                    bytes
+                }
                 Resource::Uri(uri) => {
                     use anyhow::Context as _;
                     use futures::AsyncReadExt as _;
@@ -646,7 +676,11 @@ impl Asset for ImageAssetLoader {
                         .await
                         .with_context(|| format!("loading image asset from {uri:?}"))?;
                     let mut body = Vec::new();
-                    response.body_mut().read_to_end(&mut body).await?;
+                    response
+                        .body_mut()
+                        .take(max_file_bytes.saturating_add(1))
+                        .read_to_end(&mut body)
+                        .await?;
                     if !response.status().is_success() {
                         let mut body = String::from_utf8_lossy(&body).into_owned();
                         let first_line = body.lines().next().unwrap_or("").trim_end();
@@ -671,76 +705,21 @@ impl Asset for ImageAssetLoader {
                 }
             };
 
+            if bytes.len() as u64 > max_file_bytes {
+                log::warn!("An image file is larger than {max_file_bytes} bytes ({source:?})");
+                return Err(image_decoder::too_much_memory().into());
+            }
+
             if let Ok(format) = image::guess_format(&bytes) {
-                let data = match format {
-                    ImageFormat::Gif => {
-                        let decoder = GifDecoder::new(Cursor::new(&bytes))?;
-                        let mut frames = SmallVec::new();
-
-                        for frame in decoder.into_frames() {
-                            match frame {
-                                Ok(mut frame) => {
-                                    // Convert from RGBA to BGRA.
-                                    for pixel in frame.buffer_mut().chunks_exact_mut(4) {
-                                        pixel.swap(0, 2);
-                                    }
-                                    frames.push(frame);
-                                }
-                                Err(err) => {
-                                    log::debug!(
-                                        "Skipping GIF frame in {source:?} due to decode error: {err}"
-                                    );
-                                }
-                            }
+                match image_decoder::decode(&bytes, format, max_bytes) {
+                    Ok(frames) => Ok(Arc::new(RenderImage::new(frames))),
+                    Err(error) => {
+                        if let DecodeError::TooLarge { .. } = error {
+                            log::warn!("{error} ({source:?})");
                         }
-
-                        if frames.is_empty() {
-                            return Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
-                                "GIF could not be decoded: all frames failed ({source:?})"
-                            ))));
-                        }
-
-                        frames
+                        Err(error.into_image_error().into())
                     }
-                    ImageFormat::WebP => {
-                        let mut decoder = WebPDecoder::new(Cursor::new(&bytes))?;
-
-                        if decoder.has_animation() {
-                            let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
-                            let mut frames = SmallVec::new();
-
-                            for frame in decoder.into_frames() {
-                                match frame {
-                                    Ok(mut frame) => {
-                                        // Convert from RGBA to BGRA.
-                                        for pixel in frame.buffer_mut().chunks_exact_mut(4) {
-                                            pixel.swap(0, 2);
-                                        }
-                                        frames.push(frame);
-                                    }
-                                    Err(err) => {
-                                        log::debug!(
-                                            "Skipping WebP frame in {source:?} due to decode error: {err}"
-                                        );
-                                    }
-                                }
-                            }
-
-                            if frames.is_empty() {
-                                return Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
-                                    "WebP could not be decoded: all frames failed ({source:?})"
-                                ))));
-                            }
-
-                            frames
-                        } else {
-                            decode_static_image_from_decoder(decoder)?
-                        }
-                    }
-                    _ => decode_static_image(&bytes, format)?,
-                };
-
-                Ok(Arc::new(RenderImage::new(data)))
+                }
             } else {
                 svg_renderer
                     .render_single_frame(&bytes, 1.0)
@@ -808,10 +787,12 @@ impl From<image::ImageError> for ImageCacheError {
 mod tests {
     use super::*;
     use crate::{
-        Context, ParentElement as _, Render, TestAppContext, WindowHandle, canvas, div, point, px,
-        size,
+        Context, ParentElement as _, Point, Render, TestAppContext, WindowHandle, canvas, div,
+        image_decoder::tests::gif, point, prelude::FluentBuilder as _, px, size,
     };
+    use futures::FutureExt as _;
     use image::{Delay, Frame, ImageBuffer, Rgba};
+    use smallvec::SmallVec;
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
@@ -839,6 +820,63 @@ mod tests {
     fn test_image_with_size(width: u32, height: u32) -> Arc<RenderImage> {
         let frame = Frame::new(ImageBuffer::from_pixel(width, height, Rgba([0, 0, 0, 0])));
         Arc::new(RenderImage::new(SmallVec::from_elem(frame, 1)))
+    }
+
+    /// Loads `source` as `img` does.
+    fn load(
+        source: Resource,
+        cx: &mut TestAppContext,
+    ) -> Result<Arc<RenderImage>, ImageCacheError> {
+        let load = cx.update(|cx| ImageAssetLoader::load(source, cx).boxed());
+        cx.foreground_executor().block_test(load)
+    }
+
+    #[gpui::test]
+    fn a_file_is_decoded_within_the_limit(cx: &mut TestAppContext) {
+        assert_eq!(cx.update(|cx| cx.max_image_bytes()), 256 * 1024 * 1024);
+        cx.update(|cx| cx.set_max_image_bytes(1024 * 1024));
+
+        let folder = std::env::temp_dir().join(format!("gpui-img-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut load = |name: &str, bytes: &[u8]| {
+            let path = folder.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let image = load(Resource::Path(path.clone().into()), cx);
+            std::fs::remove_file(path).unwrap();
+            image
+        };
+        // It breaks off after 3 frames of 256 KB, and the other has more than fit.
+        let broken = load("broken.gif", &gif(256, 3, &[0x99; 9])).unwrap();
+        assert_eq!(broken.frame_count(), 3);
+        let long = load("long.gif", &gif(256, 1000, &[0x3b])).unwrap();
+        assert_eq!(long.frame_count(), 4);
+
+        let error = load("large.gif", &gif(40_000, 1, &[0x3b])).unwrap_err();
+        assert!(
+            matches!(&error, ImageCacheError::Image(error) if matches!(**error, ImageError::Limits(_))),
+            "{error}"
+        );
+        std::fs::remove_dir(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_response_over_the_limit_is_an_error(cx: &mut TestAppContext) {
+        use http_client::{AsyncBody, FakeHttpClient, Response};
+        let client = FakeHttpClient::create(|_| async {
+            let endless = futures::io::repeat(b' ');
+            Ok(Response::builder()
+                .body(AsyncBody::from_reader(endless))
+                .unwrap())
+        });
+        cx.update(|cx| {
+            cx.set_http_client(client);
+            cx.set_max_image_bytes(1024 * 1024);
+        });
+        let error = load(Resource::Uri("https://example.com/a.png".into()), cx).unwrap_err();
+        assert!(
+            matches!(&error, ImageCacheError::Image(error) if matches!(**error, ImageError::Limits(_))),
+            "{error}"
+        );
     }
 
     /// Overwrites the cached `frame_index` of the sibling `img` during paint.
@@ -956,6 +994,46 @@ mod tests {
                 size: size(px(50.).scale(scale_factor), px(100.).scale(scale_factor)),
             }
         );
+    }
+
+    #[gpui::test]
+    fn an_image_with_both_sizes_keeps_them(cx: &mut TestAppContext) {
+        fn painted(
+            cx: &mut TestAppContext,
+            element: impl FnOnce(Img) -> AnyElement,
+        ) -> Bounds<Pixels> {
+            let window = cx.add_empty_window();
+            window.draw(Point::default(), size(px(100.), px(100.)), |_, _| {
+                let portrait = img(ImageSource::Render(test_image_with_size(100, 200)));
+                element(portrait.object_fit(ObjectFit::Fill))
+            });
+            window.update(|window, _| {
+                let sprites = &window.rendered_frame.scene.polychrome_sprites;
+                let sprite = sprites.last().expect("the image is painted");
+                sprite
+                    .bounds
+                    .map(|value| px(value.0 / window.scale_factor()))
+            })
+        }
+        let square = Bounds::from_corners(Point::default(), point(px(100.), px(100.)));
+        for in_a_flex in [false, true] {
+            let square_div = || div().size(px(100.)).when(in_a_flex, |div| div.flex());
+            let bounds = painted(cx, |img| {
+                square_div().child(img.size_full()).into_any_element()
+            });
+            assert_eq!(bounds, square);
+            let bounds = painted(cx, |img| {
+                square_div().child(img.size(px(100.))).into_any_element()
+            });
+            assert_eq!(bounds, square);
+        }
+
+        // The whole height of an element without one is the image's own.
+        let bounds = painted(cx, |img| {
+            let auto = div().w(px(50.)).child(img.size_full());
+            div().flex().items_start().child(auto).into_any_element()
+        });
+        assert_eq!(bounds.size, size(px(50.), px(100.)));
     }
 
     #[gpui::test]

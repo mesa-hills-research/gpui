@@ -1,10 +1,11 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use core_graphics::geometry::CGSize;
 use gpui::{
-    AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, PaintSurface, Path, Point,
-    PrimitiveBatch, ScaledPixels, Scene, Size, point, size,
+    AtlasTextureId, Background, Bounds, ClipId, ContentMask, DevicePixels, PaintSurface, Path,
+    Point, PrimitiveBatch, RoundedClip, ScaledPixels, Scene, Size, point, size,
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
 use image::RgbaImage;
@@ -709,6 +710,7 @@ impl MetalRenderer {
             viewport_size,
             Some(metal::MTLClearColor::new(0., 0., 0., alpha)),
         );
+        set_rounded_clips(command_encoder, instance_bindings);
 
         for batch in scene.batches() {
             match batch {
@@ -724,6 +726,7 @@ impl MetalRenderer {
 
                     let did_draw = self.draw_paths_to_intermediate(
                         paths,
+                        instance_bindings,
                         writer,
                         viewport_size,
                         command_buffer,
@@ -735,6 +738,7 @@ impl MetalRenderer {
                         viewport_size,
                         None,
                     );
+                    set_rounded_clips(command_encoder, instance_bindings);
 
                     if did_draw {
                         if let Err(error) = self.draw_paths_from_intermediate(
@@ -786,6 +790,7 @@ impl MetalRenderer {
     fn draw_paths_to_intermediate(
         &self,
         paths: &[Path<ScaledPixels>],
+        instance_bindings: &InstanceBindings,
         writer: &mut InstanceBufferWriter,
         viewport_size: Size<DevicePixels>,
         command_buffer: &metal::CommandBufferRef,
@@ -827,6 +832,7 @@ impl MetalRenderer {
         }
 
         let command_encoder = command_buffer.new_render_command_encoder(render_pass_descriptor);
+        set_rounded_clips(command_encoder, instance_bindings);
         command_encoder.set_render_pipeline_state(&self.paths_rasterization_pipeline_state);
         command_encoder.set_vertex_buffer(
             PathRasterizationInputIndex::Vertices as u64,
@@ -1283,6 +1289,18 @@ fn new_command_encoder_for_texture<'a>(
     command_encoder
 }
 
+/// Binds the rounded clips for every fragment function that `command_encoder` runs.
+fn set_rounded_clips(
+    command_encoder: &metal::RenderCommandEncoderRef,
+    instance_bindings: &InstanceBindings,
+) {
+    command_encoder.set_fragment_buffer(
+        ClipInputIndex::RoundedClips as u64,
+        Some(&instance_bindings.rounded_clips.buffer),
+        instance_bindings.rounded_clips.offset as u64,
+    );
+}
+
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
 fn read_texture_to_image(texture: &metal::TextureRef) -> Result<RgbaImage> {
     let width = texture.width() as u32;
@@ -1433,6 +1451,7 @@ struct InstanceBindings {
     monochrome_sprites: InstanceBinding,
     polychrome_sprites: InstanceBinding,
     surfaces: InstanceBinding,
+    rounded_clips: InstanceBinding,
 }
 
 fn write_instances(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<InstanceBindings> {
@@ -1445,7 +1464,14 @@ fn write_instances(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<I
         surfaces: writer.write_iter(scene.surfaces.iter().map(|surface| SurfaceBounds {
             bounds: surface.bounds,
             content_mask: surface.content_mask,
+            clip: surface.clip,
         }))?,
+        // Metal needs something to bind in a frame without a rounded clip too.
+        rounded_clips: if scene.rounded_clips.is_empty() {
+            writer.write(&[RoundedClip::default()])?
+        } else {
+            writer.write(&scene.rounded_clips)?
+        },
     })
 }
 
@@ -1580,6 +1606,12 @@ impl InstanceBufferWriter {
     }
 }
 
+/// The fragment functions share this index, so it's past all those below.
+#[repr(C)]
+enum ClipInputIndex {
+    RoundedClips = 8,
+}
+
 #[repr(C)]
 enum ShadowInputIndex {
     Vertices = 0,
@@ -1637,6 +1669,7 @@ pub struct PathSprite {
 pub struct SurfaceBounds {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
+    pub clip: ClipId,
 }
 
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]

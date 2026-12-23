@@ -1,3 +1,5 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
+use crate::ClipId;
 use anyhow::{Context as _, bail};
 use schemars::{JsonSchema, json_schema};
 use serde::{
@@ -782,8 +784,11 @@ pub struct Background {
     pub(crate) solid: Hsla,
     pub(crate) gradient_angle_or_pattern_height: f32,
     pub(crate) colors: [LinearColorStop; 2],
-    /// Padding for alignment for repr(C) layout.
-    pad: u32,
+    /// The rounded clip of the quad or path with this background. [`crate::Scene`] sets it when it
+    /// draws one. It's here because a background had 4 bytes to spare, so that quads and the
+    /// vertices of paths stay as small as they were.
+    #[serde(rename = "pad")]
+    clip: ClipId,
 }
 
 impl std::fmt::Debug for Background {
@@ -818,8 +823,14 @@ impl Default for Background {
             color_space: ColorSpace::default(),
             gradient_angle_or_pattern_height: 0.0,
             colors: [LinearColorStop::default(), LinearColorStop::default()],
-            pad: 0,
+            clip: ClipId::NONE,
         }
+    }
+}
+
+impl Background {
+    pub(crate) fn clipped(self, clip: ClipId) -> Self {
+        Self { clip, ..self }
     }
 }
 
@@ -934,6 +945,15 @@ impl Background {
             self.colors[1].opacity(factor),
         ];
         background
+    }
+
+    /// Returns whether nothing shows through the background.
+    pub(crate) fn is_opaque(&self) -> bool {
+        match self.tag {
+            BackgroundTag::Solid => self.solid.is_opaque(),
+            BackgroundTag::LinearGradient => self.colors.iter().all(|c| c.color.is_opaque()),
+            BackgroundTag::PatternSlash | BackgroundTag::Checkerboard => false,
+        }
     }
 
     /// Returns whether the background color is transparent.

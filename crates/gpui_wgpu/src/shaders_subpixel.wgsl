@@ -1,8 +1,9 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 // --- subpixel sprites --- //
 
 struct SubpixelSprite {
     order: u32,
-    pad: u32,
+    clip: u32,
     bounds: Bounds,
     content_mask: Bounds,
     color: Hsla,
@@ -15,6 +16,7 @@ struct SubpixelSpriteOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) clip: u32,
     @location(3) clip_distances: vec4<f32>,
 }
 
@@ -31,6 +33,7 @@ fn vs_subpixel_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_i
     var out = SubpixelSpriteOutput();
     out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+    out.clip = sprite.clip;
     out.color = hsla_to_rgba(sprite.color);
     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
     return out;
@@ -51,6 +54,7 @@ fn fs_subpixel_sprite(input: SubpixelSpriteOutput) -> SubpixelSpriteFragmentOutp
 
     var out = SubpixelSpriteFragmentOutput();
     out.foreground = vec4<f32>(input.color.rgb, 1.0);
-    out.alpha = vec4<f32>(input.color.a * alpha_corrected, 1.0);
+    let coverage = rounded_clip_coverage(input.clip, input.position.xy);
+    out.alpha = vec4<f32>(input.color.a * alpha_corrected * coverage, 1.0);
     return out;
 }

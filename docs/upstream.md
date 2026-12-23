@@ -158,6 +158,10 @@ See `crates/gpui_screenshot/tests/variable_fonts.rs` for the tests.
 The `test-support` feature in `mhr-gpui` and `mhr-gpui-wgpu` enables screenshot tests. See
 [screenshots.md](screenshots.md#changes-to-the-gpui-crates) for details.
 
+The same feature lets tests use accessibility. `Window::simulate_a11y_activation`, `a11y_tree`, and
+`simulate_a11y_action` in `src/window.rs` do what the platform's adapter does. Only GPUI's own tests
+could do so before. See `crates/gpui_screenshot/tests/accessibility.rs`.
+
 ### Recent files in Windows jump lists
 
 Zed lists folders, so `App::update_jump_list` still uses the title "Recent Folders" and a folder
@@ -499,8 +503,8 @@ under `vendor/gpui` in `mhr-gpui-apple` includes the change.
 When an app depends on GPUI Kit, the macros resolve `gpui::` paths through it. They used to look
 only for `gpui-kit`. Apps using `mhr-gpui-kit` instead got paths to a missing `gpui` crate.
 
-In `mhr-gpui-macros`, `src/gpui_pre_facade_paths.rs` now tries `mhr-gpui-kit` first and `gpui-kit`
-second. Without a dependency rename, the app imports `mhr-gpui-kit` by its library name
+In `mhr-gpui-macros`, `src/gpui_pre_facade_paths.rs` now tries `sitka-gpui`, `mhr-gpui-kit`, and
+`gpui-kit`, the names the kit has been published under, newest first. Without a dependency rename, the app imports `mhr-gpui-kit` by its library name
 `gpui_kit`. The macros use that name when proc-macro-crate returns the key `mhr_gpui_kit`.
 Removing `test = false` from the crate's `Cargo.toml` enables its unit tests. One reads manifests
 for sample apps.
@@ -645,6 +649,140 @@ land one pixel lower.
 GPUI now rounds the offset from the element's pixel-aligned origin with ties down. Drawings that
 started below the top of the window stay where they were. The test at the end of
 `src/elements/svg.rs` paints the same drawing at the top edge and farther down.
+
+### Drag distance
+
+A press on an element with `on_drag` became a drag once the pointer moved more than 2 px, and then
+the click never came. In recordings of 14 people, 2.1% of quick clicks moved further than that, and
+1.0% moved further than 4 px. The limit is now 4 px on an element with a click handler. Others, such as
+a slider or a divider, have no click to lose and keep 2 px. `drag_distance` on an element sets the limit
+for it.
+
+### Repeats of a key
+
+`KeystrokeEvent` in `src/app.rs` has `is_held`, which `src/window.rs` takes from the `KeyDownEvent`.
+Interceptors run before key bindings, so they can keep a held key from running a binding again.
+A keystroke that is replayed after a longer binding didn't match counts as a press.
+
+On macOS, keys that type nothing go to the input method first and come back through
+`do_command_by_selector` in `src/window.rs` of `mhr-gpui-macos`. That built a new event with `is_held`
+set to false. It now passes on the event it got.
+
+### Rounded clips
+
+A content mask is a rectangle, so a child that reached a rounded corner covered it.
+`Styled::clip_rounded` and `Window::with_rounded_content_mask` clip to the corners as well.
+
+`Scene::push_rounded_clip` in `src/scene.rs` of `mhr-gpui` keeps a stack of clips. A primitive that a
+corner cuts gets the number of its clip in `Scene::rounded_clips`, and each clip has the number of the
+next one around it. Any other primitive has 0, because the content mask is enough for it. The number
+is in a word that was padding, so no primitive grew. For quads and the vertices of paths that's the
+padding of `Background`. A cached view that's replayed gets the clips of its new frame.
+
+The fragment shaders multiply a primitive's alpha by the coverage of its clips
+(`rounded_clip_coverage` in `shaders.wgsl`). Where the edges of several shapes coincide, they take the
+smallest coverage, so the edge of a child is as dark as its parent's. In `mhr-gpui-wgpu` the clips
+are in a storage buffer that grows as needed. WebGL2 has a uniform buffer for 256 of them, and what's
+in further clips is clipped to rectangles. The buffer is part of the bind group with the globals and
+is written only in frames with a rounded clip. `mhr-gpui-apple` and `mhr-gpui-windows` do
+the same with a buffer for every fragment function, and `shaders.metal` and `shaders.hlsl` have the
+same function.
+
+See `crates/gpui_screenshot/tests/rounded_clip.rs` for the tests.
+
+### Plain text for screen readers
+
+Only `text!` gave a string an accessibility node. `InteractiveElement::aria_reads_text` turns that on
+for every string and `StyledText` inside an element. `A11y::push_text` in `src/window/a11y.rs` of
+`mhr-gpui` numbers the strings that a view draws under the same node, and the ID comes from that
+number. A reused cached view brings its strings along with their numbers. A deferred draw keeps the
+setting of the element that deferred it.
+
+See `crates/gpui_screenshot/tests/accessibility.rs` for the tests.
+
+### Shadows as in CSS
+
+A drop shadow with a spread kept the corner radius of its element. `Window::paint_drop_shadows` in
+`src/window.rs` of `mhr-gpui` now adds the spread to it. A radius smaller than the spread grows by
+less, as CSS Backgrounds 3 says, and a sharp corner stays sharp.
+
+`Style::paint` leaves the shadow out under an element that isn't opaque. Such a shadow has 2 in
+`Shadow::inset`, and the shaders of all three renderers cut it at the edge of the element. Shadows of
+opaque elements are drawn as before, because the element hides what's under it. An element that calls
+`paint_drop_shadows` itself is expected to paint over them.
+
+See `crates/gpui_screenshot/tests/shadows.rs` for the golden images.
+
+### Fills under an opaque border
+
+`Style::paint` draws the fill of an element, then its children, and then its border. The fill and
+the border had the same edge. Where that covers part of a pixel, the border leaves the rest of the
+pixel, and the fill showed there. `Window::paint_background` ends the fill up to a device pixel
+earlier when an opaque, solid border goes around the whole element and a corner is round. Under any
+other border the fill still reaches the edge.
+
+### Limits on pictures
+
+`Image::to_image_data` in `src/platform.rs` and `ImageAssetLoader` in `src/elements/img.rs` each had
+a decoder. Both now call `src/image_decoder.rs` in `mhr-gpui`. It checks the size in the header before
+it decodes, ends an animation at the first error or when its frames reach the limit, and gives the
+decoder limits for its own buffers. The loader reads at most 64 MB more than the limit from a file or
+a server.
+
+A decoder that panics returns an error. OpenEXR isn't decoded, because its decoder takes no limits.
+`AtlasState` in `src/platform.rs` refuses a picture larger than `AtlasBackend::max_tile_side` before
+the renderer makes a texture for it.
+
+The limit is `App::max_image_bytes`. The application's `SvgRenderer` holds it, because
+`to_image_data` gets nothing else from the application.
+
+### Dashed lines
+
+`PathBuilder` in `src/path_builder.rs` of `mhr-gpui` adds up the dashes of a line in `f64`, because a
+short dash far along a line is too small a step for `f32`. A path holds at most 16,383 dashes, because
+its vertices have 16-bit indices. A line that would have more is solid.
+
+### resvg 0.51
+
+The snapshot uses resvg 0.46. Since 0.50, patterns, masks, and markers can refer back to themselves.
+In 0.51 fonts come from a `usvg::FontResolver`, so `src/svg_renderer.rs` in `mhr-gpui` has one with
+the fallbacks that were closures before.
+
+### SVGs without files
+
+`src/svg_renderer.rs` in `mhr-gpui` gives usvg a resolver that opens no files, so an SVG draws the
+pictures in its `data:` URLs. It's the only place that makes usvg options. usvg takes fonts from the
+database by family, and skips external XML entities and `@import`.
+
+See `crates/gpui_screenshot/tests/svg_files.rs` for the tests.
+
+### Opacity of underlines
+
+`fs_underline` in `src/shaders.wgsl` of `mhr-gpui-wgpu` multiplied the color of an underline by its
+alpha twice. The Metal and Direct3D shaders do so once.
+
+### Letter heights of older fonts
+
+`CosmicTextSystem::font_metrics` in `src/cosmic_text_system.rs` of `mhr-gpui-wgpu` measures the
+outlines of "H" and "x" if the font's `OS/2` table is older than version 2, which added the two
+heights.
+
+### Limits on SVGs
+
+usvg limits the elements of a document, and resvg the size of a layer. `src/svg_limits.rs` in
+`mhr-gpui` also counts the elements that others refer to, once for each of them, and adds up the
+layers that are held at a time. It measures the text before roxmltree parses it, the document before
+usvg converts it, and the result before resvg draws it. A document with more than 16 levels of
+elements is handled on a thread with a larger stack.
+
+`resvg` is used without its `svgz` feature. `src/svg_limits.rs` unpacks compressed documents instead.
+
+### Sizes of pictures
+
+`Img::request_layout` in `src/elements/img.rs` of `mhr-gpui` gave every picture its aspect ratio as a
+style. Taffy makes a leaf with an aspect ratio at least as tall as its width asks for, even if it has
+a height. A picture with a width and a height now measures itself instead. The ratio still sets its
+height if that's a percentage of an element without a height.
 
 ## The mobile crate
 

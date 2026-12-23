@@ -1,3 +1,18 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
+
+// `WEBGL_ROUNDED_CLIPS` in the renderer is the same number.
+const MAX_ROUNDED_CLIPS: u32 = 256u;
+
+@group(0) @binding(2) var<uniform> u_rounded_clips: array<RoundedClip, MAX_ROUNDED_CLIPS>;
+
+fn rounded_clip_limit() -> u32 {
+    return MAX_ROUNDED_CLIPS;
+}
+
+fn load_rounded_clip(index: u32) -> RoundedClip {
+    return u_rounded_clips[index];
+}
+
 @group(1) @binding(0) var t_instances: texture_2d<u32>;
 
 // Each texel of `t_instances` packs four 32-bit words of instance data. Most
