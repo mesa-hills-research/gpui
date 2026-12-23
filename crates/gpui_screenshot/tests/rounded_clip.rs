@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, AppContext as _, BoxShadow, Context, Div, Entity, FontWeight, Image, ImageFormat,
-    IntoElement, ParentElement as _, PathBuilder, Render, StyleRefinement, Styled as _,
-    UnderlineStyle, Window, black, canvas, div, img, point, px, rgb, rgba, size,
+    AnyView, App, AppContext as _, BoxShadow, Context, Div, Entity, FontWeight, Image, ImageFormat,
+    IntoElement, ListAlignment, ListState, ParentElement as _, PathBuilder, Render,
+    StyleRefinement, Styled as _, UnderlineStyle, Window, black, canvas, div, img, list, point, px,
+    rgb, rgba, size,
 };
 use gpui_screenshot::{ScreenshotApp, goldens};
 
@@ -156,8 +157,25 @@ fn a_child_that_fills_a_clip_looks_like_a_rounded_child() {
     // The same corners again, on the child and on a clip inside, take nothing more off the edge.
     let twice =
         || card(40.).child(card(40.).child(div().size_full().rounded(px(10.)).bg(rgb(0x2563eb))));
+    let items = || {
+        let state = ListState::new(2, ListAlignment::Top, px(0.));
+        let item = |_, _: &mut Window, _: &mut App| {
+            let item = div().h(px(30.)).w_full().bg(rgb(0x2563eb));
+            item.into_any_element()
+        };
+        let list = list(state, item)
+            .size_full()
+            .rounded(px(10.))
+            .overflow_hidden()
+            .clip_rounded();
+        div().size(px(40.)).child(list)
+    };
     for scale in [1., 1.5, 2., 3.] {
         let expected = render(&mut app, scale, rounded).image;
+        assert!(
+            render(&mut app, scale, items).image == expected,
+            "a list at {scale}"
+        );
         assert!(
             render(&mut app, scale, square).image == expected,
             "at {scale}"

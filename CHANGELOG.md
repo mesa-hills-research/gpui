@@ -69,6 +69,7 @@ detail.
   edge instead of at the first word.
 - `TextLayout::row_offset` and `WrappedLine::row_offset` return how far a line is moved to center or
   right-align it, for an element that draws on top of the text.
+- `clip_rounded` works on a `list`.
 
 ## 0.2.1
 

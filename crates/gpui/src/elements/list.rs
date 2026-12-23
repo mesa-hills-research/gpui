@@ -2319,11 +2319,17 @@ impl Element for List {
             }
         });
 
+        let mut style = Style::default();
+        style.refine(&self.style);
+        let clips_corners = window.push_overflow_corners(&style, bounds);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for item in &mut prepaint.layout.item_layouts {
                 item.element.paint(window, cx);
             }
         });
+        if clips_corners {
+            window.pop_rounded_clip();
+        }
     }
 }
 
