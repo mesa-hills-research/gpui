@@ -1204,7 +1204,8 @@ mod tests {
         ids.sort_by_key(|id| id.0);
         ids.dedup();
         assert_eq!(ids.len(), count, "a node is in the tree twice");
-        // The list scrolled to 10px into the first item, so it shows the first four.
+        // The list scrolled to 10px into the first item, so it shows the first four. The fifth is
+        // there for the screen reader.
         assert_eq!(state.logical_scroll_top().item_ix, 0);
         let scale_factor = cx
             .update_window(window.into(), |_, window, _| window.scale_factor())
@@ -1215,10 +1216,33 @@ mod tests {
             .collect();
         // Check the positions after the second draw. The first item starts 10px above the
         // list.
-        let expected: Vec<_> = (0..4)
+        let expected: Vec<_> = (0..5)
             .map(|ix| (format!("item {ix}"), (ix as f64 * 20. - 10.) * scale_factor))
             .collect();
         assert_eq!(items, expected);
+    }
+
+    #[gpui::test]
+    fn a_list_does_not_scroll_to_an_item_drawn_for_a_screen_reader(cx: &mut TestAppContext) {
+        let state = ListState::new(5, ListAlignment::Top, px(0.));
+        let top = crate::ListOffset {
+            item_ix: 3,
+            offset_in_item: px(0.),
+        };
+        state.scroll_to(top);
+        let window = cx.open_window(size(px(100.), px(40.)), {
+            let state = state.clone();
+            move |window, _| {
+                window.a11y.activate_for_test();
+                AutoscrollList(state)
+            }
+        });
+        cx.run_until_parked();
+        let labels = a11y_shape(&a11y_tree(window.into(), cx)).into_iter();
+        let labels = labels.filter_map(|node| node.label).collect::<Vec<_>>();
+        assert_eq!(labels, ["item 2", "item 3", "item 4"]);
+        assert_eq!(state.logical_scroll_top().item_ix, top.item_ix);
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(0.));
     }
 
     /// A cached list of accessible items. The first reacts to clicks, the

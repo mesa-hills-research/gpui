@@ -795,6 +795,15 @@ line. At the end of the text, spaces still count where they fit, as with `white-
 `LineWrapper::wrap_line` still counts the space. Editors use it, and a caret needs room behind the
 space.
 
+### Items for screen readers
+
+`list` and `uniform_list` in `src/elements` of `mhr-gpui` draw only the items in view. While
+accessibility is active, they add one on each side. The content mask of the list hides them. A
+`ListState` also stores their heights, because `scroll_to_reveal_item` needs them. It ignores a
+request to scroll from one of them unless the focus is in it.
+
+See `crates/gpui_screenshot/tests/accessibility.rs` for the test.
+
 ## The mobile crate
 
 `crates/gpui_mobile` tracks `main` in

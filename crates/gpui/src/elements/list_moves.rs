@@ -655,6 +655,8 @@ impl StateInner {
                 offset_in_item: logical(place.offset),
             },
             item_layouts: layouts,
+            height_above: px(0.),
+            out_of_view: Default::default(),
         }
     }
 
@@ -686,10 +688,17 @@ impl StateInner {
             window,
             cx,
         );
+        self.add_items_for_screen_reader(
+            &mut layout,
+            size(bounds.size.width.into(), AvailableSpace::MinContent),
+            render,
+            window,
+            cx,
+        );
         window.take_autoscroll();
         if bounds.size.height > padding.top + padding.bottom {
             let mut origin = bounds.origin + crate::Point::new(px(0.), padding.top);
-            origin.y -= layout.scroll_top.offset_in_item;
+            origin.y -= layout.height_above + layout.scroll_top.offset_in_item;
             for item in &mut layout.item_layouts {
                 window.with_content_mask(Some(crate::ContentMask { bounds }), |window| {
                     item.element.prepaint_at(origin, window, cx);
@@ -704,7 +713,7 @@ impl StateInner {
     }
 
     /// Writes the sizes measured in a layout into the list.
-    fn store_sizes(&mut self, sizes: &BTreeMap<usize, Size<Pixels>>) {
+    pub(super) fn store_sizes(&mut self, sizes: &BTreeMap<usize, Size<Pixels>>) {
         if sizes.is_empty() {
             return;
         }

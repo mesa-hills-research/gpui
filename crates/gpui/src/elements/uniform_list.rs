@@ -1,3 +1,4 @@
+// Modified by Mesa Hills Research, as docs/upstream.md in mesa-hills-research/gpui describes.
 //! A scrollable list of elements with uniform height, optimized for large lists.
 //! Rather than use the full taffy layout system, uniform_list simply measures
 //! the first element and then lays out all remaining elements in a line based on that
@@ -479,19 +480,28 @@ impl Element for UniformList {
                     let visible_range = first_visible_element_ix
                         ..cmp::min(last_visible_element_ix, self.item_count);
 
+                    // A screen reader only finds items that are drawn. One more on each side lets
+                    // it move past the edge of the view.
+                    let drawn_range = if window.is_a11y_active() {
+                        visible_range.start.saturating_sub(1)
+                            ..cmp::min(visible_range.end + 1, self.item_count)
+                    } else {
+                        visible_range.clone()
+                    };
+
                     let items = if y_flipped {
-                        let flipped_range = self.item_count.saturating_sub(visible_range.end)
-                            ..self.item_count.saturating_sub(visible_range.start);
+                        let flipped_range = self.item_count.saturating_sub(drawn_range.end)
+                            ..self.item_count.saturating_sub(drawn_range.start);
                         let mut items = (self.render_items)(flipped_range, window, cx);
                         items.reverse();
                         items
                     } else {
-                        (self.render_items)(visible_range.clone(), window, cx)
+                        (self.render_items)(drawn_range.clone(), window, cx)
                     };
 
                     let content_mask = ContentMask { bounds };
                     window.with_content_mask(Some(content_mask), |window| {
-                        for (mut item, ix) in items.into_iter().zip(visible_range.clone()) {
+                        for (mut item, ix) in items.into_iter().zip(drawn_range) {
                             let item_origin = padded_bounds.origin
                                 + scroll_offset
                                 + point(Pixels::ZERO, item_height * ix);

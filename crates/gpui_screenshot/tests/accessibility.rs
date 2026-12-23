@@ -2,9 +2,11 @@
 #![cfg(target_os = "linux")]
 
 use gpui::{
-    AnyView, AnyWindowHandle, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Role, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, StyledText, TestAppContext, Window, accesskit, deferred, div,
+    AnyElement, AnyView, AnyWindowHandle, AppContext as _, Context, Entity,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
+    Role, ScrollStrategy, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+    StyledText, TestAppContext, UniformListScrollHandle, Window, accesskit, deferred, div, list,
+    px, uniform_list,
 };
 
 #[derive(Default)]
@@ -292,4 +294,119 @@ fn a_disabled_element_says_so(cx: &mut TestAppContext) {
         .filter(|(_, node)| node.role() == Role::Button)
         .map(|(_, node)| node.is_disabled());
     assert_eq!(disabled.collect::<Vec<_>>(), [true, false]);
+}
+
+/// A list that shows rows of 20 px and scrolls to the one that a screen reader goes to.
+struct Rows {
+    kind: ListKind,
+    state: ListState,
+    handle: UniformListScrollHandle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ListKind {
+    List,
+    ListWithMoves,
+    UniformList,
+}
+
+const ROWS: usize = 30;
+
+impl Rows {
+    fn new(kind: ListKind) -> Self {
+        let state = ListState::new(ROWS, ListAlignment::Top, px(0.));
+        Self {
+            kind,
+            state: match kind {
+                ListKind::ListWithMoves => state.with_queued_moves(),
+                _ => state,
+            },
+            handle: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn row(index: usize, view: Entity<Self>) -> AnyElement {
+        div()
+            .id(index)
+            .h(px(20.))
+            .w_full()
+            .role(Role::ListItem)
+            .aria_label(format!("Row {index}"))
+            .on_a11y_action(accesskit::Action::ScrollIntoView, move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.state.scroll_to_reveal_item(index);
+                    let strategy = ScrollStrategy::Nearest;
+                    this.handle.scroll_to_item(index, strategy);
+                    cx.notify();
+                })
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for Rows {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let rows = match self.kind {
+            ListKind::List | ListKind::ListWithMoves => {
+                list(self.state.clone(), move |index, _, _| {
+                    Self::row(index, view.clone())
+                })
+                .size_full()
+                .into_any_element()
+            }
+            ListKind::UniformList => uniform_list("rows", ROWS, move |range, _, _| {
+                range.map(|index| Self::row(index, view.clone())).collect()
+            })
+            .track_scroll(&self.handle)
+            .size_full()
+            .into_any_element(),
+        };
+        div()
+            .size_full()
+            .child(div().h(px(100.)).w_full().child(rows))
+    }
+}
+
+/// The view shows 5 of 30 rows.
+#[gpui::test]
+fn a_screen_reader_can_go_through_a_list(cx: &mut TestAppContext) {
+    for kind in [
+        ListKind::List,
+        ListKind::ListWithMoves,
+        ListKind::UniformList,
+    ] {
+        let window = cx.add_window(|_, _| Rows::new(kind));
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| window.simulate_a11y_activation())
+            .unwrap();
+        let down = 0..ROWS;
+        for index in down.clone().chain(down.rev()) {
+            let nodes = read(window, cx);
+            let rows = nodes.iter().filter(|(role, ..)| *role == Role::ListItem);
+            let rows = rows.map(|(_, id, name)| (name, *id)).collect::<Vec<_>>();
+            assert!(rows.len() <= 8, "{kind:?} draws {} rows", rows.len());
+            let first = rows[0].0.strip_prefix("Row ").unwrap().parse::<usize>();
+            for (row, index) in rows.iter().zip(first.unwrap()..) {
+                assert_eq!(*row.0, format!("Row {index}"), "{kind:?}");
+            }
+
+            let name = format!("Row {index}");
+            let (_, id) = rows
+                .iter()
+                .find(|(row, _)| **row == name)
+                .unwrap_or_else(|| panic!("{kind:?} doesn't draw row {index}"));
+            let request = accesskit::ActionRequest {
+                action: accesskit::Action::ScrollIntoView,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            };
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_a11y_action(request, cx)
+            })
+            .unwrap();
+        }
+    }
 }

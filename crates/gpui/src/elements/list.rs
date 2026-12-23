@@ -16,7 +16,8 @@ use crate::{
 };
 use collections::VecDeque;
 use refineable::Refineable as _;
-use std::{cell::RefCell, cmp::Ordering, ops::Range, rc::Rc};
+use smallvec::SmallVec;
+use std::{cell::RefCell, cmp::Ordering, collections::BTreeMap, ops::Range, rc::Rc};
 use sum_tree::{Bias, Dimensions, SumTree};
 
 /// How far the scrollbar thumb may lead or trail the list before correction.
@@ -348,6 +349,10 @@ struct LayoutItemsResponse {
     max_item_width: Pixels,
     scroll_top: ListOffset,
     item_layouts: VecDeque<ItemLayout>,
+    /// The height of the items in `item_layouts` before the one at `scroll_top`.
+    height_above: Pixels,
+    /// The items that are only there for a screen reader. The list doesn't scroll to them by itself.
+    out_of_view: SmallVec<[usize; 2]>,
 }
 
 struct ItemLayout {
@@ -1758,6 +1763,21 @@ impl StateInner {
             }
         }
 
+        let mut response = LayoutItemsResponse {
+            max_item_width,
+            scroll_top,
+            item_layouts,
+            height_above: px(0.),
+            out_of_view: SmallVec::new(),
+        };
+        self.add_items_for_screen_reader(
+            &mut response,
+            available_item_space,
+            render_item,
+            window,
+            cx,
+        );
+
         // If none of the visible items are focused, check if an off-screen item is focused
         // and include it to be rendered after the visible items so keyboard interaction continues
         // to work for it.
@@ -1769,9 +1789,13 @@ impl StateInner {
             while let Some(item) = cursor.item() {
                 if item.contains_focused(window, cx) {
                     let item_index = cursor.start().0;
+                    let mut items = response.item_layouts.iter();
+                    if items.any(|item| item.index == item_index) {
+                        break;
+                    }
                     let mut element = render_item(cursor.start().0, window, cx);
                     let size = element.layout_as_root(available_item_space, window, cx);
-                    item_layouts.push_back(ItemLayout {
+                    response.item_layouts.push_back(ItemLayout {
                         index: item_index,
                         element,
                         size,
@@ -1782,11 +1806,53 @@ impl StateInner {
             }
         }
 
-        LayoutItemsResponse {
-            max_item_width,
-            scroll_top,
-            item_layouts,
+        response
+    }
+
+    /// Adds the item above and the one below those in view while a screen reader runs. It only finds
+    /// items that are drawn, so it couldn't move past the edge of the view.
+    fn add_items_for_screen_reader(
+        &mut self,
+        layout: &mut LayoutItemsResponse,
+        available_space: Size<AvailableSpace>,
+        render_item: &mut RenderItemFn,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(first) = layout.item_layouts.front().map(|item| item.index) else {
+            return;
+        };
+        if !window.is_a11y_active() {
+            return;
         }
+        let next = first + layout.item_layouts.len();
+        let mut sizes = BTreeMap::new();
+        let mut draw = |index| {
+            let mut element = render_item(index, window, cx);
+            let size = element.layout_as_root(available_space, window, cx);
+            sizes.insert(index, size);
+            let mut cursor = self.items.cursor::<Count>(());
+            cursor.seek(&Count(index), Bias::Right);
+            let item = cursor.item();
+            if !item.is_some_and(|item| item.contains_focused(window, cx)) {
+                layout.out_of_view.push(index);
+            }
+            ItemLayout {
+                index,
+                element,
+                size,
+            }
+        };
+        if first > 0 {
+            let item = draw(first - 1);
+            layout.height_above = item.size.height;
+            layout.item_layouts.push_front(item);
+        }
+        if next < self.items.summary().count {
+            layout.item_layouts.push_back(draw(next));
+        }
+        // A scroll to one of them needs its height.
+        self.store_sizes(&sizes);
     }
 
     fn prepaint_items(
@@ -1821,7 +1887,8 @@ impl StateInner {
             // Only paint the visible items, if there is actually any space for them (taking padding into account)
             if bounds.size.height > padding.top + padding.bottom {
                 let mut item_origin = bounds.origin + Point::new(px(0.), padding.top);
-                item_origin.y -= layout_response.scroll_top.offset_in_item;
+                item_origin.y -=
+                    layout_response.height_above + layout_response.scroll_top.offset_in_item;
                 for item in &mut layout_response.item_layouts {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         item.element.prepaint_at(item_origin, window, cx);
@@ -1829,6 +1896,7 @@ impl StateInner {
 
                     if let Some(autoscroll_bounds) = window.take_autoscroll()
                         && autoscroll
+                        && !layout_response.out_of_view.contains(&item.index)
                     {
                         if autoscroll_bounds.top() < bounds.top() {
                             let mut item_ix = item.index;

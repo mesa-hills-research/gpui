@@ -70,6 +70,9 @@ detail.
 - `TextLayout::row_offset` and `WrappedLine::row_offset` return how far a line is moved to center or
   right-align it, for an element that draws on top of the text.
 - `clip_rounded` works on a `list`.
+- While a screen reader runs, `list` and `uniform_list` also draw the item above and the one below
+  those in view. A screen reader only finds items that are drawn, so it couldn't move past the edge
+  of the view.
 
 ## 0.2.1
 
