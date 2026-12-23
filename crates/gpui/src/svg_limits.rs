@@ -59,11 +59,13 @@ impl Budget {
 }
 
 fn take(from: &AtomicU64, amount: u64) -> Result<(), usvg::Error> {
-    from.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+    // Newer Rust renames `fetch_update` to `try_update`. The old name still builds on the older compilers
+    // that this crate supports.
+    #[allow(deprecated)]
+    let taken = from.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
         left.checked_sub(amount)
-    })
-    .map(drop)
-    .map_err(|_| TOO_LARGE)
+    });
+    taken.map(drop).map_err(|_| TOO_LARGE)
 }
 
 /// Returns the text of an SVG, unpacked if it's compressed.
