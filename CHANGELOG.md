@@ -60,6 +60,8 @@ detail.
   levels, and `img` shows its fallback. An element counts once for each one that refers to it.
 - An `img` with both a width and a height keeps them. One with `size_full` was taller than its box if
   the picture was, and so was one with a size in pixels.
+- Style sheets and `style` attributes count toward the limits of an SVG by their length and their
+  declarations.
 
 ## 0.2.1
 

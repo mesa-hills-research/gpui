@@ -336,12 +336,25 @@ fn point_count(node: roxmltree::Node) -> u64 {
 fn weight(node: roxmltree::Node) -> u64 {
     let attributes = node.attributes().map(|attribute| attribute.value().len());
     let mut weight = 1 + attributes.sum::<usize>() / 256;
+    weight += node.attribute("style").map_or(0, css_weight) as usize;
     if matches!(node.tag_name().name(), "text" | "tspan" | "textPath" | "a") {
         let texts = node.children().filter_map(|child| child.text());
         let characters = texts.flat_map(str::chars).filter(|c| !c.is_whitespace());
         weight += characters.count() / 2;
     }
     weight as u64
+}
+
+/// Returns how many elements it counts as to parse `css`. simplecss goes through the text up to a
+/// declaration again to say where it ends, and keeps the declarations of a rule once for each of its
+/// selectors.
+fn css_weight(css: &str) -> u64 {
+    let count = |characters: &[u8]| {
+        let found = css.bytes().filter(|byte| characters.contains(byte));
+        found.count() as u64
+    };
+    let declarations = count(b";}") + 1;
+    declarations * css.len() as u64 / 4096 + declarations * count(b",") / 10
 }
 
 /// Refuses a document that converts to too much. An element counts once for each one that refers to
@@ -367,6 +380,7 @@ pub(crate) fn check_references(
             css.push('\n');
         }
     }
+    take(&budget.elements, css_weight(&css))?;
     let css = simplecss::StyleSheet::parse(&css);
     check_selectors(&css, nodes.len(), levels)?;
     let css = css
@@ -413,6 +427,7 @@ pub(crate) fn check_references(
         };
         for attribute in node.attributes() {
             if attribute.name() == "style" {
+                take(&budget.elements, css_weight(attribute.value()))?;
                 for declaration in simplecss::DeclarationTokenizer::from(attribute.value()) {
                     set(declaration.name, declaration.value);
                 }
@@ -1174,6 +1189,22 @@ mod tests {
                         .map(|i| format!(r#"a{i}="" "#))
                         .collect::<String>()
                 ),
+            ),
+            (
+                "rules",
+                format!("<style>{}</style>", "a { color: red }".repeat(20_000)),
+            ),
+            (
+                "selectors of a rule",
+                format!(
+                    "<style>a{} {{ {} }}</style>",
+                    ", a".repeat(20_000),
+                    "color: red; ".repeat(1000)
+                ),
+            ),
+            (
+                "declarations",
+                format!(r#"<g style="{}"/>"#, "color: red; ".repeat(50_000)),
             ),
             (
                 "selectors",
