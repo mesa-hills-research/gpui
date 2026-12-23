@@ -1231,7 +1231,7 @@ mod tests {
         let long = "a".repeat(10_000);
         let entities = format!(r#"<!DOCTYPE svg [<!ENTITY a "{long}"><!ENTITY b "&a;&a;">]>"#);
         assert!(is_refused(
-            (entities.clone() + &document(&"&b;".repeat(200))).as_bytes()
+            format!("{entities}{}", document(&"&b;".repeat(200))).as_bytes()
         ));
         // Elements count wherever quotes and comments are.
         for start in [
